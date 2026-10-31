@@ -49,9 +49,8 @@ input bool     OpenNew = true;               // Open New Baskets (false = close-
 input int      MaxGridLevels = 16;           // Max Grid Levels (0 = disabled)
 input int      BasketTakeProfitPips = 100;   // Basket Take Profit (pips, volume-weighted avg, 0 = disabled)
 input int      ProfitCloseTargetPips = 10;   // Profit Close Target (pips, volume-weighted avg; negative = close even at a loss)
-input double   EntryLimitPrice = 0;          // Entry Limit Price (buy: no entry above this price; sell: no entry below this price; 0 = no limit)
+input double   EntryLimitPrice = 0;          // Entry Limit Price (required, > 0; buy: no entry above this price; sell: no entry below this price)
 input double   NanpinLimitPrice = 0;         // Nanpin Limit Price (buy: no nanpin add above this price; sell: no nanpin add below this price; 0 = no limit)
-input int      EntryDistancePips = 0;        // Level-0 Entry Distance from Reference Price (pips; buy: below it, sell: above it; 0 = open at/beyond reference price; negative = allow entry before reaching reference price)
 input int      PyramidMaxLevels = 0;         // Pyramid Max Levels (0 = disabled)
 
 input group "=== Pyramiding ==="
@@ -72,7 +71,6 @@ int entryLimitInt;
 int nanpinLimitInt;
 int maxSpreadPrice;
 int referenceMaxDistancePrice;
-int entryDistancePrice;
 int pipFactor;
 bool tradingHoursRestricted;
 int tradingStartMinutes;
@@ -183,11 +181,10 @@ int OnInit()
                     MathMin(SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX), LotSize));
     gridStepPrice = PipsToInt(GridStepPips);
     pyramidStepPrice = PipsToInt(PyramidStepPips);
-    entryLimitInt   = EntryLimitPrice  > 0 ? PriceToInt(EntryLimitPrice)  : 0;
+    entryLimitInt   = PriceToInt(EntryLimitPrice);
     nanpinLimitInt  = NanpinLimitPrice > 0 ? PriceToInt(NanpinLimitPrice) : 0;
     maxSpreadPrice    = PipsToInt(MaxSpreadPips);
     referenceMaxDistancePrice = PipsToInt(ReferenceMaxDistancePips);
-    entryDistancePrice = PipsToInt(EntryDistancePips);
 
     tradingStartMinutes  = TradingStartHour * 60;
     tradingEndMinutes    = (tradingStartMinutes + TradingDurationHours * 60) % 1440;
@@ -204,9 +201,7 @@ int OnInit()
     Print("=== DailyFadeBasket EA Initialization ===");
     Print("Direction: ", (isBuy ? "buy" : "sell"), "  Magic: ", MagicNumber, "  ", (OpenNew ? "open new" : "close-only"));
     Print("Entry Trigger: capture the ", ReferenceHour, ":00 (server time) open as the daily reference price, ",
-          "then open a ", (isBuy ? "buy" : "sell"), " basket once price has moved ", EntryDistancePips,
-          (isBuy ? " pips below it" : " pips above it"),
-          " (negative = allow entry before price reaches the reference)");
+          "then open a ", (isBuy ? "buy" : "sell"), " basket immediately at market (no price condition)");
     Print("Nanpin Stop Distance: ", (referenceMaxDistancePrice > 0 ?
           DoubleToString(ReferenceMaxDistancePips, 1) + " pips from the reference price" : "no limit"));
     Print("Grid Step: ", GridStepPips, " pips (", DoubleToString(gridStepPrice * pointValue, symbolDigits),
@@ -230,11 +225,8 @@ int OnInit()
     Print("Pyramiding: step ", PyramidStepPips, " pips (x", DoubleToString(PyramidStepMultiplier, 2),
           "/level), lot x", DoubleToString(PyramidLotMultiplier, 2),
           "/level  Max Levels: ", (PyramidMaxLevels == 0 ? "disabled" : IntegerToString(PyramidMaxLevels)));
-    Print("Entry Limit: ", (entryLimitInt > 0 ? DoubleToString(EntryLimitPrice, symbolDigits) : "none"),
-          "  Nanpin Limit: ", (nanpinLimitInt > 0 ? DoubleToString(NanpinLimitPrice, symbolDigits) : "none"),
-          "  Entry Distance from Reference: ", (entryDistancePrice == 0 ? (isBuy ? "at/below reference price" : "at/above reference price") :
-          (entryDistancePrice > 0 ? IntegerToString(EntryDistancePips) + " pips" :
-          IntegerToString(-EntryDistancePips) + (isBuy ? " pips above reference price allowed" : " pips below reference price allowed"))));
+    Print("Entry Limit: ", DoubleToString(EntryLimitPrice, symbolDigits),
+          "  Nanpin Limit: ", (nanpinLimitInt > 0 ? DoubleToString(NanpinLimitPrice, symbolDigits) : "none"));
 
     // OpenNew = false is a pure wind-down of an open basket with no new
     // entries; it is a valid configuration, so it is not rejected here.
@@ -275,9 +267,15 @@ int OnInit()
         return INIT_PARAMETERS_INCORRECT;
     }
 
-    if(EntryLimitPrice < 0 || NanpinLimitPrice < 0)
+    if(EntryLimitPrice <= 0)
     {
-        Print("Error: Entry / nanpin limit prices must be non-negative");
+        Print("Error: Entry limit price must be positive");
+        return INIT_PARAMETERS_INCORRECT;
+    }
+
+    if(NanpinLimitPrice < 0)
+    {
+        Print("Error: Nanpin limit price must be non-negative");
         return INIT_PARAMETERS_INCORRECT;
     }
 
@@ -534,7 +532,7 @@ void ManageBasket(int count, double profit, int extremePriceInt, int level0Price
     // managed (grid adds + TP/SL) so it can wind down.
     if(count == 0)
     {
-        if(OpenNew && IsWithinTradingHours() && IsWithinLimit(currentPrice) && IsSpreadAllowed() && referenceReady && HasReachedEntryDistance(currentPrice))
+        if(OpenNew && IsWithinTradingHours() && IsWithinLimit(currentPrice) && IsSpreadAllowed() && referenceReady)
         {
             OpenGridOrder(0);
         }
@@ -577,16 +575,18 @@ void ManageBasket(int count, double profit, int extremePriceInt, int level0Price
     // direction once price clears level0PriceInt (the basket's level-0 open
     // price, a fixed anchor) by a pyramid step - its own step/lot
     // multipliers and level cap, independent of the nanpin progression above.
-    // Not gated by IsWithinReferenceDistance(), which is a nanpin-only
-    // stop-distance filter. A max level of 0 disables pyramiding entirely,
-    // same convention as MaxGridLevels for the nanpin grid.
+    // Gated by EntryLimitPrice (IsWithinLimit), the nanpin-block window and
+    // the reference stop-distance filter, same as the nanpin add. A max level
+    // of 0 disables pyramiding entirely, same convention as MaxGridLevels for
+    // the nanpin grid.
     if(PyramidMaxLevels > 0 && pyramidCount < PyramidMaxLevels)
     {
         int pyramidStep = CalculatePyramidStepPrice(pyramidCount);
         bool pyramidTriggered = isBuy ? (currentPrice >= level0PriceInt + pyramidStep)
                                        : (currentPrice <= level0PriceInt - pyramidStep);
 
-        if(pyramidTriggered && IsSpreadAllowed())
+        if(pyramidTriggered && IsWithinLimit(currentPrice) && !IsWithinNanpinBlockHours() && IsSpreadAllowed() &&
+           IsWithinReferenceDistance(currentPrice))
         {
             OpenGridOrder(pyramidCount, true);
         }
@@ -595,42 +595,17 @@ void ManageBasket(int count, double profit, int extremePriceInt, int level0Price
 
 //+------------------------------------------------------------------+
 //| Nanpin stop-distance filter: once price has moved more than      |
-//| ReferenceMaxDistancePips away from the entry basis (either        |
+//| ReferenceMaxDistancePips away from the reference price (either    |
 //| direction), grid-level additions are suspended - the basket is    |
 //| still monitored for TP/SL and the level-0 entry is unaffected.    |
-//| The entry basis is the reference price adjusted by the entry      |
-//| distance - referencePriceInt - entryDistancePrice for buy,        |
-//| referencePriceInt + entryDistancePrice for sell - i.e. the same   |
-//| price level HasReachedEntryDistance() requires price to have      |
-//| reached before level 0 may open. 0 = no limit.                    |
+//| 0 = no limit.                                                     |
 //+------------------------------------------------------------------+
 bool IsWithinReferenceDistance(int currentPriceInt)
 {
     if(referenceMaxDistancePrice <= 0) return true;
     if(!referenceReady) return true;
 
-    int basePriceInt = isBuy ? (referencePriceInt - entryDistancePrice) : (referencePriceInt + entryDistancePrice);
-    return MathAbs(currentPriceInt - basePriceInt) <= referenceMaxDistancePrice;
-}
-
-//+------------------------------------------------------------------+
-//| Fade entry-distance gate for a new basket's level-0 position:    |
-//| requires price to have already moved EntryDistancePips below     |
-//| (buy) / above (sell) today's reference price before the basket    |
-//| may open - a distance of 0 requires price to be at or beyond the |
-//| reference price itself (buy: at/below it, sell: at/above it). A   |
-//| negative distance relaxes the gate so the basket may open before |
-//| price reaches the reference (buy: still up to |distance| pips    |
-//| above it; sell: still up to |distance| pips below it). Only      |
-//| applies to the position that starts a new basket, not grid-level |
-//| additions.                                                        |
-//+------------------------------------------------------------------+
-bool HasReachedEntryDistance(int currentPriceInt)
-{
-    if(!referenceReady) return false;
-
-    return isBuy ? (currentPriceInt <= referencePriceInt - entryDistancePrice)
-                 : (currentPriceInt >= referencePriceInt + entryDistancePrice);
+    return MathAbs(currentPriceInt - referencePriceInt) <= referenceMaxDistancePrice;
 }
 
 //+------------------------------------------------------------------+
@@ -653,13 +628,12 @@ int CalculatePyramidStepPrice(int level)
 
 //+------------------------------------------------------------------+
 //| Check whether a price is within the basket's initial-entry limit |
-//| (buy: at or below EntryLimitPrice; sell: at or above it); a       |
-//| limit of 0 means no restriction. Only applies to the position    |
-//| that starts a new basket, not grid-level additions.               |
+//| (buy: at or below EntryLimitPrice; sell: at or above it). Only    |
+//| applies to the position that starts a new basket and to pyramid   |
+//| adds, not nanpin grid-level additions.                            |
 //+------------------------------------------------------------------+
 bool IsWithinLimit(int priceInt)
 {
-    if(entryLimitInt == 0) return true;
     return isBuy ? (priceInt <= entryLimitInt) : (priceInt >= entryLimitInt);
 }
 
