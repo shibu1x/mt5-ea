@@ -24,7 +24,7 @@ input int      MagicNumber = 8070;          // Magic Number
 
 input group "=== Trading Hours ==="
 input int      TradingStartHour = 0;        // Trading Start Hour (server time, 0-23)
-input int      TradingEndHour = 0;          // Trading End Hour (server time, 0-23; start == end means no restriction)
+input int      TradingDurationHours = 0;    // Trading Duration (hours after Trading Start Hour; 0 = no restriction)
 
 input group "=== Buy Settings ==="
 input bool     BuyEnabled = true;           // Allow Buy Grid
@@ -178,7 +178,7 @@ int OnInit()
     gridStepPrice = PipsToInt(GridStepPips);
 
     tradingStartMinutes    = TradingStartHour * 60;
-    tradingEndMinutes      = TradingEndHour * 60;
+    tradingEndMinutes      = (tradingStartMinutes + TradingDurationHours * 60) % 1440;
     tradingHoursRestricted = (tradingStartMinutes != tradingEndMinutes);
 
     buyUpperLimitInt  = (BuyUpperLimitPrice  > 0) ? PriceToInt(BuyUpperLimitPrice)  : 0;
@@ -188,7 +188,7 @@ int OnInit()
     Print("Grid Step & TP: ", GridStepPips, " pips (", DoubleToString(gridStepPrice * pointValue, symbolDigits), ")");
     Print("Lot Size: ", cachedLotSize);
     Print("Trading Hours: ", (tradingHoursRestricted ?
-          StringFormat("%02d:00-%02d:00 (server time)", TradingStartHour, TradingEndHour) :
+          StringFormat("%02d:00-%02d:%02d (server time)", TradingStartHour, tradingEndMinutes / 60, tradingEndMinutes % 60) :
           "no restriction"));
     Print("Direction: ", (BuyEnabled ? "buy " : ""), (SellEnabled ? "sell" : ""),
           (BuyEnabled || SellEnabled ? "" : "(none)"));
@@ -221,9 +221,15 @@ int OnInit()
         return INIT_PARAMETERS_INCORRECT;
     }
 
-    if(TradingStartHour < 0 || TradingStartHour > 23 || TradingEndHour < 0 || TradingEndHour > 23)
+    if(TradingStartHour < 0 || TradingStartHour > 23)
     {
-        Print("Error: Trading hour values must be within 0-23");
+        Print("Error: Trading start hour must be within 0-23");
+        return INIT_PARAMETERS_INCORRECT;
+    }
+
+    if(TradingDurationHours < 0)
+    {
+        Print("Error: Trading duration must be non-negative");
         return INIT_PARAMETERS_INCORRECT;
     }
 

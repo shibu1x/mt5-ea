@@ -27,34 +27,34 @@ input int      MagicNumber = 8007;          // Magic Number
 
 input group "=== Trading Hours ==="
 input int      TradingStartHour = 1;        // Trading Start Hour (server time, 0-23)
-input int      TradingEndHour = 0;          // Trading End Hour (server time, 0-23; start == end means no restriction)
+input int      TradingDurationHours = 23;   // Trading Duration (hours after Trading Start Hour; 0 = no restriction)
 
 input group "=== Time-Window Profit Close ==="
-input int      ProfitCloseStartHour = 21;    // Profit Close Window Start Hour (server time, 0-23; start == end disables this feature)
-input int      ProfitCloseEndHour = 23;      // Profit Close Window End Hour (server time, 0-23)
+input int      ProfitCloseStartHour = 21;   // Profit Close Window Start Hour (server time, 0-23)
+input int      ProfitCloseDurationHours = 2; // Profit Close Window Duration (hours after Profit Close Start Hour; 0 = disabled)
 
 input group "=== Buy Basket Settings ==="
-input bool     BuyOpenNew = true;           // Open New Buy Baskets (false = close-only for an open basket)
-input int      BuyMaxGridLevels = 16;       // Buy Max Grid Levels (0 = disabled)
-input int      BuyBasketTakeProfitPips = 100; // Buy Basket Take Profit (pips, volume-weighted avg, 0 = disabled)
-input int      BuyProfitCloseTargetPips = 10; // Buy Profit Close Target (pips, volume-weighted avg; negative = close even at a loss)
-input double   BuyUpperLimitPrice = 0;      // Buy Upper Limit Price (0 = no limit)
-input int      BuyEntryDistancePips = 0;    // Buy Level-0 Entry Distance Below Reference Price (pips, 0 = open at/below reference price; negative = allow entry above reference price)
-input int      BuyPyramidMaxLevels = 0;     // Buy Pyramid Max Levels (0 = disabled)
+input bool     BuyOpenNew = true;              // Open New Buy Baskets (false = close-only for an open basket)
+input int      BuyMaxGridLevels = 16;          // Buy Max Grid Levels (0 = disabled)
+input int      BuyBasketTakeProfitPips = 100;  // Buy Basket Take Profit (pips, volume-weighted avg, 0 = disabled)
+input int      BuyProfitCloseTargetPips = 10;  // Buy Profit Close Target (pips, volume-weighted avg; negative = close even at a loss)
+input double   BuyUpperLimitPrice = 0;         // Buy Upper Limit Price (0 = no limit)
+input int      BuyEntryDistancePips = 0;       // Buy Level-0 Entry Distance Below Reference Price (pips, 0 = open at/below reference price; negative = allow entry above reference price)
+input int      BuyPyramidMaxLevels = 0;        // Buy Pyramid Max Levels (0 = disabled)
 
 input group "=== Sell Basket Settings ==="
-input bool     SellOpenNew = true;          // Open New Sell Baskets (false = close-only for an open basket)
-input int      SellMaxGridLevels = 16;      // Sell Max Grid Levels (0 = disabled)
+input bool     SellOpenNew = true;             // Open New Sell Baskets (false = close-only for an open basket)
+input int      SellMaxGridLevels = 16;         // Sell Max Grid Levels (0 = disabled)
 input int      SellBasketTakeProfitPips = 100; // Sell Basket Take Profit (pips, volume-weighted avg, 0 = disabled)
 input int      SellProfitCloseTargetPips = 10; // Sell Profit Close Target (pips, volume-weighted avg; negative = close even at a loss)
-input double   SellLowerLimitPrice = 0;     // Sell Lower Limit Price (0 = no limit)
-input int      SellEntryDistancePips = 0;   // Sell Level-0 Entry Distance Above Reference Price (pips, 0 = open at/above reference price; negative = allow entry below reference price)
-input int      SellPyramidMaxLevels = 0;    // Sell Pyramid Max Levels (0 = disabled)
+input double   SellLowerLimitPrice = 0;        // Sell Lower Limit Price (0 = no limit)
+input int      SellEntryDistancePips = 0;      // Sell Level-0 Entry Distance Above Reference Price (pips, 0 = open at/above reference price; negative = allow entry below reference price)
+input int      SellPyramidMaxLevels = 0;       // Sell Pyramid Max Levels (0 = disabled)
 
 input group "=== Pyramiding ==="
-input int      PyramidStepPips = 10;            // Pyramid Step (pips): distance beyond the basket's best open price before adding a level
-input double   PyramidStepMultiplier = 1.0;     // Pyramid Step Multiplier per Level (1.0 = fixed step)
-input double   PyramidLotMultiplier = 1.0;      // Pyramid Lot Multiplier per Level (1.0 = fixed lot)
+input int      PyramidStepPips = 10;           // Pyramid Step (pips): distance beyond the basket's best open price before adding a level
+input double   PyramidStepMultiplier = 1.0;    // Pyramid Step Multiplier per Level (1.0 = fixed step)
+input double   PyramidLotMultiplier = 1.0;     // Pyramid Lot Multiplier per Level (1.0 = fixed lot)
 
 input group "=== Backtest Notification ==="
 input bool     EnableBacktestCompleteNotification = false; // Send a push notification when a Strategy Tester run completes
@@ -142,11 +142,11 @@ int OnInit()
     sellEntryDistancePrice = PipsToInt(SellEntryDistancePips);
 
     tradingStartMinutes  = TradingStartHour * 60;
-    tradingEndMinutes    = TradingEndHour * 60;
+    tradingEndMinutes    = (tradingStartMinutes + TradingDurationHours * 60) % 1440;
     tradingHoursRestricted = (tradingStartMinutes != tradingEndMinutes);
 
     profitCloseStartMinutes = ProfitCloseStartHour * 60;
-    profitCloseEndMinutes   = ProfitCloseEndHour * 60;
+    profitCloseEndMinutes   = (profitCloseStartMinutes + ProfitCloseDurationHours * 60) % 1440;
     profitCloseWindowEnabled = (profitCloseStartMinutes != profitCloseEndMinutes);
 
     Print("=== DailyFadeBasket EA Initialization ===");
@@ -164,10 +164,11 @@ int OnInit()
           " / sell ", (GetMaxGridLevels(false) == 0 ? "disabled" : IntegerToString(GetMaxGridLevels(false))));
     Print("Max Spread: ", (maxSpreadPrice > 0 ? (DoubleToString(MaxSpreadPips, 1) + " pips") : "no limit"));
     Print("Trading Hours: ", (tradingHoursRestricted ?
-          StringFormat("%02d:00-%02d:00 (server time)", TradingStartHour, TradingEndHour) :
+          StringFormat("%02d:00-%02d:%02d (server time)", TradingStartHour, tradingEndMinutes / 60, tradingEndMinutes % 60) :
           "no restriction"));
     Print("Profit Close Window: ", (profitCloseWindowEnabled ?
-          StringFormat("%02d:00-%02d:00 (server time), closes a basket at buy %d+ pips / sell %d+ pips", ProfitCloseStartHour, ProfitCloseEndHour,
+          StringFormat("%02d:00-%02d:%02d (server time), closes a basket at buy %d+ pips / sell %d+ pips", ProfitCloseStartHour,
+          profitCloseEndMinutes / 60, profitCloseEndMinutes % 60,
           BuyProfitCloseTargetPips, SellProfitCloseTargetPips) :
           "disabled"));
     Print("Basket TP: buy ", (BuyBasketTakeProfitPips  > 0 ? IntegerToString(BuyBasketTakeProfitPips)  + " pips" : "disabled"),
@@ -231,15 +232,27 @@ int OnInit()
         return INIT_PARAMETERS_INCORRECT;
     }
 
-    if(TradingStartHour < 0 || TradingStartHour > 23 || TradingEndHour < 0 || TradingEndHour > 23)
+    if(TradingStartHour < 0 || TradingStartHour > 23)
     {
-        Print("Error: Trading hour values must be within 0-23");
+        Print("Error: Trading start hour must be within 0-23");
         return INIT_PARAMETERS_INCORRECT;
     }
 
-    if(ProfitCloseStartHour < 0 || ProfitCloseStartHour > 23 || ProfitCloseEndHour < 0 || ProfitCloseEndHour > 23)
+    if(TradingDurationHours < 0)
     {
-        Print("Error: Profit close window hour values must be within 0-23");
+        Print("Error: Trading duration must be non-negative");
+        return INIT_PARAMETERS_INCORRECT;
+    }
+
+    if(ProfitCloseStartHour < 0 || ProfitCloseStartHour > 23)
+    {
+        Print("Error: Profit close window start hour must be within 0-23");
+        return INIT_PARAMETERS_INCORRECT;
+    }
+
+    if(ProfitCloseDurationHours < 0)
+    {
+        Print("Error: Profit close window duration must be non-negative");
         return INIT_PARAMETERS_INCORRECT;
     }
 
@@ -689,11 +702,11 @@ bool IsWithinTradingHours()
 //| Check whether the current server time falls within the profit    |
 //| close window (wraps past midnight if start > end, same           |
 //| convention as IsWithinTradingHours()); disabled when              |
-//| ProfitCloseStartHour == ProfitCloseEndHour. Gates the extra exit  |
-//| that closes a basket once it reaches its side's                  |
+//| ProfitCloseDurationHours == 0. Gates the extra exit that closes a |
+//| basket once it reaches its side's                                 |
 //| BuyProfitCloseTargetPips/SellProfitCloseTargetPips, independent   |
 //| of BuyBasketTakeProfitPips/SellBasketTakeProfitPips and           |
-//| TradingStartHour/TradingEndHour.                                   |
+//| TradingStartHour/TradingDurationHours.                             |
 //+------------------------------------------------------------------+
 bool IsWithinProfitCloseWindow()
 {
