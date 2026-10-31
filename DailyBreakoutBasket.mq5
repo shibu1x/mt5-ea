@@ -9,6 +9,9 @@
 #include <Trade\Trade.mqh>
 
 // Input Parameters
+input group "=== Internal (do not edit) ==="
+input string   EAIdentifier = "DailyBreakoutBasket";  // EA identifier; a mismatched value (e.g. loaded from another EA's .set file) aborts init
+
 input group "=== Reference Price Entry ==="
 input int      ReferenceHour = 1;                 // Reference Hour (server time, 0-23): starting from this hour, the running lowest (buy) / highest (sell) price becomes the entry reference
 
@@ -113,6 +116,12 @@ int PriceToInt(double price)
 //+------------------------------------------------------------------+
 int OnInit()
 {
+    if(EAIdentifier != "DailyBreakoutBasket")
+    {
+        Print("Error: This .set file belongs to \"", EAIdentifier, "\", not DailyBreakoutBasket. Aborting.");
+        return INIT_PARAMETERS_INCORRECT;
+    }
+
     trade.SetExpertMagicNumber(MagicNumber);
     trade.SetDeviationInPoints(10);
     trade.SetTypeFilling(ORDER_FILLING_FOK);

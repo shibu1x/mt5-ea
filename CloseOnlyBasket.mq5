@@ -9,6 +9,9 @@
 #include <Trade\Trade.mqh>
 
 // Input Parameters
+input group "=== Internal (do not edit) ==="
+input string   EAIdentifier = "CloseOnlyBasket";  // EA identifier; a mismatched value (e.g. loaded from another EA's .set file) aborts init
+
 input group "=== Basic Settings ==="
 input double   LotSize = 0.01;              // Initial Lot Size (base for grid-add sizing; unused if no grid add ever fires)
 input double   LotMultiplier = 1.5;         // Lot Multiplier per Grid Level (1.0 = fixed lot)
@@ -70,6 +73,12 @@ int PriceToInt(double price)
 //+------------------------------------------------------------------+
 int OnInit()
 {
+    if(EAIdentifier != "CloseOnlyBasket")
+    {
+        Print("Error: This .set file belongs to \"", EAIdentifier, "\", not CloseOnlyBasket. Aborting.");
+        return INIT_PARAMETERS_INCORRECT;
+    }
+
     trade.SetExpertMagicNumber(MagicNumber);
     trade.SetDeviationInPoints(10);
     trade.SetTypeFilling(ORDER_FILLING_FOK);

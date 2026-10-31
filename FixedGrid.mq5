@@ -12,6 +12,9 @@
 #include <Trade\Trade.mqh>
 
 // Input Parameters
+input group "=== Internal (do not edit) ==="
+input string   EAIdentifier = "FixedGrid";  // EA identifier; a mismatched value (e.g. loaded from another EA's .set file) aborts init
+
 input group "=== Basic Settings ==="
 input double   CenterPrice = 0;             // Grid Center Price (required, > 0)
 input int      GridStepPips = 5;            // Grid Step & TP (pips)
@@ -158,6 +161,12 @@ bool ComputeGridBoundaries()
 //+------------------------------------------------------------------+
 int OnInit()
 {
+    if(EAIdentifier != "FixedGrid")
+    {
+        Print("Error: This .set file belongs to \"", EAIdentifier, "\", not FixedGrid. Aborting.");
+        return INIT_PARAMETERS_INCORRECT;
+    }
+
     trade.SetExpertMagicNumber(MagicNumber);
     trade.SetDeviationInPoints(10);
     trade.SetTypeFilling(ORDER_FILLING_FOK);

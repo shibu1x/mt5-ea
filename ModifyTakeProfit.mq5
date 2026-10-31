@@ -15,11 +15,28 @@ enum ENUM_POSITION_FILTER
 };
 
 // Input Parameters
+input group "=== Internal (do not edit) ==="
+input string               EAIdentifier       = "ModifyTakeProfit"; // EA identifier; a mismatched value (e.g. loaded from another EA's .set file) aborts init
+
 input double               TakeProfitPrice    = 0.0;        // Take Profit price (0 = remove TP)
 input ENUM_POSITION_FILTER PositionTypeFilter = FILTER_BUY; // Position type
 input int                  MagicNumber        = 8002;       // Magic Number filter (0 = all positions)
 input string               SymbolFilter       = "";         // Symbol filter (empty = current symbol)
 input bool                 AllowLossTP        = false;      // Allow TP that would result in a loss
+
+//+------------------------------------------------------------------+
+//| Expert initialization function                                   |
+//+------------------------------------------------------------------+
+int OnInit()
+{
+    if(EAIdentifier != "ModifyTakeProfit")
+    {
+        Print("Error: This .set file belongs to \"", EAIdentifier, "\", not ModifyTakeProfit. Aborting.");
+        return INIT_PARAMETERS_INCORRECT;
+    }
+
+    return INIT_SUCCEEDED;
+}
 
 //+------------------------------------------------------------------+
 //| Expert tick function                                             |

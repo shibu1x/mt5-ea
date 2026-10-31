@@ -9,6 +9,9 @@
 #include <Trade\Trade.mqh>
 
 // Input Parameters
+input group "=== Internal (do not edit) ==="
+input string   EAIdentifier = "DailyFadeBasket";  // EA identifier; a mismatched value (e.g. loaded from another EA's .set file) aborts init
+
 input group "=== Reference Price Entry ==="
 input int      ReferenceHour = 1;                 // Reference Hour (server time, 0-23): the open of this hour's bar becomes the reference price
 input int      ReferenceMaxDistancePips = 130;    // Max Distance from Reference Price to Allow Nanpin (pips, 0 = no limit)
@@ -114,6 +117,12 @@ int PriceToInt(double price)
 //+------------------------------------------------------------------+
 int OnInit()
 {
+    if(EAIdentifier != "DailyFadeBasket")
+    {
+        Print("Error: This .set file belongs to \"", EAIdentifier, "\", not DailyFadeBasket. Aborting.");
+        return INIT_PARAMETERS_INCORRECT;
+    }
+
     trade.SetExpertMagicNumber(MagicNumber);
     trade.SetDeviationInPoints(10);
     trade.SetTypeFilling(ORDER_FILLING_FOK);

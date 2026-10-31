@@ -32,6 +32,9 @@ enum ENUM_OPEN_MODE
 };
 
 // Input Parameters
+input group "=== Internal (do not edit) ==="
+input string   EAIdentifier = "NewsFadeBasket";  // EA identifier; a mismatched value (e.g. loaded from another EA's .set file) aborts init
+
 input group "=== Reference Snapshot Settings ==="
 input int      EventHour = 15;              // Event Hour (server time, 0-23, recurs daily)
 input int      EventMinute = 30;            // Event Minute (server time, 0-59)
@@ -156,6 +159,12 @@ void UpdateReference()
 //+------------------------------------------------------------------+
 int OnInit()
 {
+    if(EAIdentifier != "NewsFadeBasket")
+    {
+        Print("Error: This .set file belongs to \"", EAIdentifier, "\", not NewsFadeBasket. Aborting.");
+        return INIT_PARAMETERS_INCORRECT;
+    }
+
     trade.SetExpertMagicNumber(MagicNumber);
     trade.SetDeviationInPoints(10);
     trade.SetTypeFilling(ORDER_FILLING_FOK);
