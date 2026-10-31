@@ -54,9 +54,6 @@ input double   SellLowerLimitPrice = 0;        // Sell Lower Limit Price (0 = no
 input int      SellEntryDistancePips = 0;      // Sell Level-0 Entry Distance Below Reference Price (pips, 0 = open at/below reference price; negative = allow entry above reference price)
 input int      SellEntryMaxDistancePips = 30;  // Sell Level-0 Max Distance Beyond Entry Trigger Price to Allow Entry (pips, 0 = no limit)
 
-input group "=== Backtest Notification ==="
-input bool     EnableBacktestCompleteNotification = false; // Send a push notification when a Strategy Tester run completes
-
 // Global Variables
 CTrade trade;
 ulong  buyTickets[];
@@ -293,18 +290,6 @@ int OnInit()
 void OnDeinit(const int reason)
 {
     Print("DailyBreakoutBasket EA Terminated");
-}
-
-//+------------------------------------------------------------------+
-//| Called once after an entire optimization run finishes (all       |
-//| passes done), in the managing terminal instance. Guarded by       |
-//| MQL_OPTIMIZATION so a plain (non-optimization) backtest never     |
-//| sends a notification - only a completed optimization does.       |
-//+------------------------------------------------------------------+
-void OnTesterDeinit()
-{
-    if(EnableBacktestCompleteNotification && MQLInfoInteger(MQL_OPTIMIZATION))
-        SendNotification("DailyBreakoutBasket: optimization complete");
 }
 
 //+------------------------------------------------------------------+

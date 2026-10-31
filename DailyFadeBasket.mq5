@@ -59,9 +59,6 @@ input int      PyramidStepPips = 10;           // Pyramid Step (pips): distance 
 input double   PyramidStepMultiplier = 1.0;    // Pyramid Step Multiplier per Level (1.0 = fixed step)
 input double   PyramidLotMultiplier = 1.0;     // Pyramid Lot Multiplier per Level (1.0 = fixed lot)
 
-input group "=== Backtest Notification ==="
-input bool     EnableBacktestCompleteNotification = false; // Send a push notification when a Strategy Tester run completes
-
 // Global Variables
 CTrade trade;
 ulong  basketTickets[];
@@ -101,6 +98,12 @@ datetime lastBarTime = 0;
 bool referenceReady = false;
 int  referencePriceInt = 0;
 
+string lockName;
+bool   lockAcquired = false;
+
+#define LOCK_STALE_SECONDS     180
+#define LOCK_HEARTBEAT_SECONDS 30
+
 //+------------------------------------------------------------------+
 //| Convert pips to integer price units                              |
 //+------------------------------------------------------------------+
@@ -115,6 +118,46 @@ int PipsToInt(double pips)
 int PriceToInt(double price)
 {
     return (int)MathRound(price / pointValue);
+}
+
+//+------------------------------------------------------------------+
+//| Acquire the per-MagicNumber instance lock (terminal global       |
+//| variable holding a heartbeat timestamp). Fails if another        |
+//| instance refreshed it within LOCK_STALE_SECONDS; a stale lock    |
+//| (e.g. after a crash) is taken over. Temp globals are not saved   |
+//| across terminal restarts.                                        |
+//+------------------------------------------------------------------+
+bool AcquireInstanceLock()
+{
+    lockName = "DailyFadeBasket_Lock_" + IntegerToString(MagicNumber);
+    double now = (double)TimeLocal();
+
+    if(GlobalVariableCheck(lockName))
+    {
+        double last = GlobalVariableGet(lockName);
+        if(now - last < LOCK_STALE_SECONDS)
+        {
+            Print("Error: Another DailyFadeBasket instance with MagicNumber ", MagicNumber,
+                  " is already running (last heartbeat ", (long)(now - last), "s ago)");
+            return false;
+        }
+        if(!GlobalVariableSetOnCondition(lockName, now, last))
+        {
+            Print("Error: Failed to take over stale lock ", lockName, " (another instance took it first)");
+            return false;
+        }
+        Print("Took over stale instance lock ", lockName);
+    }
+    else if(GlobalVariableTemp(lockName))
+        GlobalVariableSet(lockName, now);
+    else
+    {
+        Print("Error: Failed to create instance lock ", lockName, " (error ", GetLastError(), ")");
+        return false;
+    }
+
+    lockAcquired = true;
+    return true;
 }
 
 //+------------------------------------------------------------------+
@@ -304,6 +347,14 @@ int OnInit()
         return INIT_PARAMETERS_INCORRECT;
     }
 
+    // The lock is skipped in the Strategy Tester (isolated, single instance).
+    if(!MQLInfoInteger(MQL_TESTER))
+    {
+        if(!AcquireInstanceLock())
+            return INIT_FAILED;
+        EventSetTimer(LOCK_HEARTBEAT_SECONDS);
+    }
+
     Print("Initialization Complete");
     return INIT_SUCCEEDED;
 }
@@ -313,19 +364,19 @@ int OnInit()
 //+------------------------------------------------------------------+
 void OnDeinit(const int reason)
 {
+    EventKillTimer();
+    if(lockAcquired)
+        GlobalVariableDel(lockName);
     Print("DailyFadeBasket EA Terminated");
 }
 
 //+------------------------------------------------------------------+
-//| Called once after an entire optimization run finishes (all       |
-//| passes done), in the managing terminal instance. Guarded by       |
-//| MQL_OPTIMIZATION so a plain (non-optimization) backtest never     |
-//| sends a notification - only a completed optimization does.       |
+//| Timer: refresh the instance lock heartbeat                       |
 //+------------------------------------------------------------------+
-void OnTesterDeinit()
+void OnTimer()
 {
-    if(EnableBacktestCompleteNotification && MQLInfoInteger(MQL_OPTIMIZATION))
-        SendNotification("DailyFadeBasket: optimization complete");
+    if(lockAcquired)
+        GlobalVariableSet(lockName, (double)TimeLocal());
 }
 
 //+------------------------------------------------------------------+
