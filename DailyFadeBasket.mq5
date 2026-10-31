@@ -292,15 +292,15 @@ void OnTick()
     int    buyCount = 0, sellCount = 0;
     double buyProfit = 0, sellProfit = 0;
     int    buyExtremePriceInt = 999999999, sellExtremePriceInt = 0;
-    int    buyFavorableExtremePriceInt = 0, sellFavorableExtremePriceInt = 999999999;
+    int    buyLevel0PriceInt = 0, sellLevel0PriceInt = 0;
     int    buyPyramidCount = 0, sellPyramidCount = 0;
     double buyPipsProfit = 0, sellPipsProfit = 0;
 
-    CollectBasketData(buyCount, buyProfit, buyExtremePriceInt, buyFavorableExtremePriceInt, buyPyramidCount, buyPipsProfit,
-                       sellCount, sellProfit, sellExtremePriceInt, sellFavorableExtremePriceInt, sellPyramidCount, sellPipsProfit);
+    CollectBasketData(buyCount, buyProfit, buyExtremePriceInt, buyLevel0PriceInt, buyPyramidCount, buyPipsProfit,
+                       sellCount, sellProfit, sellExtremePriceInt, sellLevel0PriceInt, sellPyramidCount, sellPipsProfit);
 
-    ManageBasket(true,  buyCount,  buyProfit,  buyExtremePriceInt,  buyFavorableExtremePriceInt,  buyPyramidCount,  buyPipsProfit);
-    ManageBasket(false, sellCount, sellProfit, sellExtremePriceInt, sellFavorableExtremePriceInt, sellPyramidCount, sellPipsProfit);
+    ManageBasket(true,  buyCount,  buyProfit,  buyExtremePriceInt,  buyLevel0PriceInt,  buyPyramidCount,  buyPipsProfit);
+    ManageBasket(false, sellCount, sellProfit, sellExtremePriceInt, sellLevel0PriceInt, sellPyramidCount, sellPipsProfit);
 }
 
 //+------------------------------------------------------------------+
@@ -374,23 +374,25 @@ void UpdateReference()
 //+------------------------------------------------------------------+
 //| Single PositionsTotal() pass that fills in both baskets' status  |
 //| (count, floating profit, volume-weighted average pips profit,    |
-//| adverse extreme open price, favorable extreme open price,        |
-//| pyramid level count) in one scan instead of one scan per          |
-//| direction, and caches each basket's tickets in buyTickets[] /     |
-//| sellTickets[] so CloseBasket() can close by ticket instead of     |
-//| re-scanning all positions. Each side's mark price is the price a |
-//| position of that direction would actually close at (Bid for buy, |
-//| Ask for sell), matching what CloseBasket() will actually realize.|
+//| adverse extreme open price, level-0 open price, pyramid level     |
+//| count) in one scan instead of one scan per direction, and caches  |
+//| each basket's tickets in buyTickets[] / sellTickets[] so           |
+//| CloseBasket() can close by ticket instead of re-scanning all      |
+//| positions. Each side's mark price is the price a position of      |
+//| that direction would actually close at (Bid for buy, Ask for     |
+//| sell), matching what CloseBasket() will actually realize.         |
 //| buyExtremePriceInt/sellExtremePriceInt is the worst (most         |
-//| adverse) open price on that side, used by the nanpin grid; the    |
-//| favorable variant is the best open price, used by the pyramid     |
-//| add. A position's comment starting with "Basket P" (set by        |
-//| OpenGridOrder(..., true)) is a pyramid add and is counted in       |
-//| buyPyramidCount/sellPyramidCount, which ManageBasket() subtracts   |
-//| from count to get the nanpin-only level count.                    |
+//| adverse) open price on that side, used by the nanpin grid;        |
+//| buyLevel0PriceInt/sellLevel0PriceInt is the open price of the     |
+//| basket's level-0 position (comment "Basket L0"), used as the      |
+//| fixed anchor for the pyramid add. A position's comment starting   |
+//| with "Basket P" (set by OpenGridOrder(..., true)) is a pyramid    |
+//| add and is counted in buyPyramidCount/sellPyramidCount, which     |
+//| ManageBasket() subtracts from count to get the nanpin-only level  |
+//| count.                                                             |
 //+------------------------------------------------------------------+
-void CollectBasketData(int &buyCount, double &buyProfit, int &buyExtremePriceInt, int &buyFavorableExtremePriceInt, int &buyPyramidCount, double &buyPipsProfit,
-                        int &sellCount, double &sellProfit, int &sellExtremePriceInt, int &sellFavorableExtremePriceInt, int &sellPyramidCount, double &sellPipsProfit)
+void CollectBasketData(int &buyCount, double &buyProfit, int &buyExtremePriceInt, int &buyLevel0PriceInt, int &buyPyramidCount, double &buyPipsProfit,
+                        int &sellCount, double &sellProfit, int &sellExtremePriceInt, int &sellLevel0PriceInt, int &sellPyramidCount, double &sellPipsProfit)
 {
     ArrayResize(buyTickets, 0);
     ArrayResize(sellTickets, 0);
@@ -413,7 +415,9 @@ void CollectBasketData(int &buyCount, double &buyProfit, int &buyExtremePriceInt
         double volume = PositionGetDouble(POSITION_VOLUME);
         int openPrice = PriceToInt(PositionGetDouble(POSITION_PRICE_OPEN));
         double posProfit = PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
-        bool isPyramid = (StringFind(PositionGetString(POSITION_COMMENT), "Basket P") == 0);
+        string comment = PositionGetString(POSITION_COMMENT);
+        bool isPyramid = (StringFind(comment, "Basket P") == 0);
+        bool isLevel0  = (comment == "Basket L0");
 
         if(isBuy)
         {
@@ -422,7 +426,7 @@ void CollectBasketData(int &buyCount, double &buyProfit, int &buyExtremePriceInt
             buyWeightedSum += (buyMarkPriceInt - openPrice) * volume;
             buyVolume += volume;
             if(openPrice < buyExtremePriceInt) buyExtremePriceInt = openPrice;
-            if(openPrice > buyFavorableExtremePriceInt) buyFavorableExtremePriceInt = openPrice;
+            if(isLevel0) buyLevel0PriceInt = openPrice;
             if(isPyramid) buyPyramidCount++;
 
             int n = ArraySize(buyTickets);
@@ -436,7 +440,7 @@ void CollectBasketData(int &buyCount, double &buyProfit, int &buyExtremePriceInt
             sellWeightedSum += (openPrice - sellMarkPriceInt) * volume;
             sellVolume += volume;
             if(openPrice > sellExtremePriceInt) sellExtremePriceInt = openPrice;
-            if(openPrice < sellFavorableExtremePriceInt) sellFavorableExtremePriceInt = openPrice;
+            if(isLevel0) sellLevel0PriceInt = openPrice;
             if(isPyramid) sellPyramidCount++;
 
             int n = ArraySize(sellTickets);
@@ -455,7 +459,7 @@ void CollectBasketData(int &buyCount, double &buyProfit, int &buyExtremePriceInt
 //| (pyramid), and close the whole basket once the take profit /      |
 //| stop loss target is reached                                       |
 //+------------------------------------------------------------------+
-void ManageBasket(bool isBuy, int count, double profit, int extremePriceInt, int favorableExtremePriceInt, int pyramidCount, double pipsProfit)
+void ManageBasket(bool isBuy, int count, double profit, int extremePriceInt, int level0PriceInt, int pyramidCount, double pipsProfit)
 {
     int currentPrice = isBuy ? PriceToInt(SymbolInfoDouble(_Symbol, SYMBOL_ASK))
                               : PriceToInt(SymbolInfoDouble(_Symbol, SYMBOL_BID));
@@ -509,8 +513,8 @@ void ManageBasket(bool isBuy, int count, double profit, int extremePriceInt, int
     }
 
     // Pyramid (favorable-move) add: adds further in the basket's profit
-    // direction once price clears favorableExtremePriceInt (the best open
-    // price already in the basket) by a pyramid step - its own step/lot
+    // direction once price clears level0PriceInt (the basket's level-0 open
+    // price, a fixed anchor) by a pyramid step - its own step/lot
     // multipliers and level cap, independent of the nanpin progression above.
     // Not gated by IsWithinReferenceDistance(), which is a nanpin-only
     // stop-distance filter. A max level of 0 disables pyramiding for that
@@ -519,8 +523,8 @@ void ManageBasket(bool isBuy, int count, double profit, int extremePriceInt, int
     if(pyramidMaxLevels > 0 && pyramidCount < pyramidMaxLevels)
     {
         int pyramidStep = CalculatePyramidStepPrice(pyramidCount);
-        bool pyramidTriggered = isBuy ? (currentPrice >= favorableExtremePriceInt + pyramidStep)
-                                       : (currentPrice <= favorableExtremePriceInt - pyramidStep);
+        bool pyramidTriggered = isBuy ? (currentPrice >= level0PriceInt + pyramidStep)
+                                       : (currentPrice <= level0PriceInt - pyramidStep);
 
         if(pyramidTriggered && IsWithinTradingHours() && IsSpreadAllowed())
         {
