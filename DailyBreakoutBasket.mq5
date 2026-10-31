@@ -32,6 +32,10 @@ input group "=== Time-Window Profit Close ==="
 input int      ProfitCloseStartHour = 22;   // Profit Close Window Start Hour (server time, 0-23)
 input int      ProfitCloseDurationHours = 1; // Profit Close Window Duration (hours after Profit Close Start Hour; 0 = disabled)
 
+input group "=== Nanpin Block Hours ==="
+input int      NanpinBlockStartHour = 23;    // Nanpin Block Start Hour (server time, 0-23)
+input int      NanpinBlockDurationHours = 2; // Nanpin Block Duration (hours after Nanpin Block Start Hour; no nanpin adds in this window; 0 = disabled)
+
 input group "=== Buy Basket Settings ==="
 input bool     BuyOpenNew = true;             // Open New Buy Baskets (false = close-only for an open basket)
 input int      BuyMaxGridLevels = 16;         // Buy Max Grid Levels (0 = disabled)
@@ -72,6 +76,9 @@ int pipFactor;
 bool tradingHoursRestricted;
 int tradingStartMinutes;
 int tradingEndMinutes;
+bool nanpinBlockEnabled;
+int nanpinBlockStartMinutes;
+int nanpinBlockEndMinutes;
 bool profitCloseWindowEnabled;
 int profitCloseStartMinutes;
 int profitCloseEndMinutes;
@@ -144,6 +151,10 @@ int OnInit()
     tradingEndMinutes    = (tradingStartMinutes + TradingDurationHours * 60) % 1440;
     tradingHoursRestricted = (tradingStartMinutes != tradingEndMinutes);
 
+    nanpinBlockStartMinutes = NanpinBlockStartHour * 60;
+    nanpinBlockEndMinutes   = (nanpinBlockStartMinutes + NanpinBlockDurationHours * 60) % 1440;
+    nanpinBlockEnabled      = (nanpinBlockStartMinutes != nanpinBlockEndMinutes);
+
     profitCloseStartMinutes = ProfitCloseStartHour * 60;
     profitCloseEndMinutes   = (profitCloseStartMinutes + ProfitCloseDurationHours * 60) % 1440;
     profitCloseWindowEnabled = (profitCloseStartMinutes != profitCloseEndMinutes);
@@ -169,6 +180,9 @@ int OnInit()
     Print("Trading Hours: ", (tradingHoursRestricted ?
           StringFormat("%02d:00-%02d:%02d (server time)", TradingStartHour, tradingEndMinutes / 60, tradingEndMinutes % 60) :
           "no restriction"));
+    Print("Nanpin Block Hours: ", (nanpinBlockEnabled ?
+          StringFormat("%02d:00-%02d:%02d (server time)", NanpinBlockStartHour, nanpinBlockEndMinutes / 60, nanpinBlockEndMinutes % 60) :
+          "disabled"));
     Print("Profit Close Window: ", (profitCloseWindowEnabled ?
           StringFormat("%02d:00-%02d:%02d (server time), closes a basket at buy %d+ pips / sell %d+ pips", ProfitCloseStartHour,
           profitCloseEndMinutes / 60, profitCloseEndMinutes % 60,
@@ -242,6 +256,18 @@ int OnInit()
     if(TradingDurationHours < 0)
     {
         Print("Error: Trading duration must be non-negative");
+        return INIT_PARAMETERS_INCORRECT;
+    }
+
+    if(NanpinBlockStartHour < 0 || NanpinBlockStartHour > 23)
+    {
+        Print("Error: Nanpin block start hour must be within 0-23");
+        return INIT_PARAMETERS_INCORRECT;
+    }
+
+    if(NanpinBlockDurationHours < 0)
+    {
+        Print("Error: Nanpin block duration must be non-negative");
         return INIT_PARAMETERS_INCORRECT;
     }
 
@@ -485,9 +511,8 @@ void ManageBasket(bool isBuy, int count, double profit, int extremePriceInt, dou
     }
 
     int basketTakeProfitPips = GetBasketTakeProfitPips(isBuy);
-    if(IsWithinTradingHours() &&
-       ((basketTakeProfitPips > 0 && pipsProfit >= basketTakeProfitPips) ||
-        (BasketStopLossPips   > 0 && pipsProfit <= -BasketStopLossPips)))
+    if((basketTakeProfitPips > 0 && pipsProfit >= basketTakeProfitPips) ||
+       (BasketStopLossPips   > 0 && pipsProfit <= -BasketStopLossPips))
     {
         CloseBasket(isBuy, profit, pipsProfit);
         return;
@@ -508,7 +533,7 @@ void ManageBasket(bool isBuy, int count, double profit, int extremePriceInt, dou
         bool triggered = isBuy ? (currentPrice <= extremePriceInt - stepPrice)
                                 : (currentPrice >= extremePriceInt + stepPrice);
 
-        if(triggered && IsWithinTradingHours() && IsSpreadAllowed())
+        if(triggered && !IsWithinNanpinBlockHours() && IsSpreadAllowed())
         {
             OpenGridOrder(isBuy, count);
         }
@@ -615,9 +640,10 @@ bool IsSpreadAllowed()
 }
 
 //+------------------------------------------------------------------+
-//| Check whether the current server time falls within the allowed   |
-//| trading hours window (wraps past midnight if start > end); gates |
-//| both new entries and basket TP/SL closing                        |
+//| Check whether the current server time falls within the trading   |
+//| hours window (wraps past midnight if start > end); gates only the |
+//| level-0 position that starts a new basket, not nanpin adds or     |
+//| basket closing                                                    |
 //+------------------------------------------------------------------+
 bool IsWithinTradingHours()
 {
@@ -634,14 +660,32 @@ bool IsWithinTradingHours()
 }
 
 //+------------------------------------------------------------------+
+//| Check whether the current server time falls within the nanpin    |
+//| block window (wraps past midnight if start > end); blocks only    |
+//| nanpin (grid) adds, disabled when NanpinBlockDurationHours == 0   |
+//+------------------------------------------------------------------+
+bool IsWithinNanpinBlockHours()
+{
+    if(!nanpinBlockEnabled) return false;
+
+    MqlDateTime dt;
+    TimeToStruct(TimeCurrent(), dt);
+    int nowMinutes = dt.hour * 60 + dt.min;
+
+    if(nanpinBlockStartMinutes < nanpinBlockEndMinutes)
+        return nowMinutes >= nanpinBlockStartMinutes && nowMinutes < nanpinBlockEndMinutes;
+
+    return nowMinutes >= nanpinBlockStartMinutes || nowMinutes < nanpinBlockEndMinutes;
+}
+
+//+------------------------------------------------------------------+
 //| Check whether the current server time falls within the profit    |
 //| close window (wraps past midnight if start > end, same           |
 //| convention as IsWithinTradingHours()); disabled when              |
 //| ProfitCloseDurationHours == 0. Gates the extra exit that closes a |
 //| basket once it reaches its side's                                 |
 //| BuyProfitCloseTargetPips/SellProfitCloseTargetPips, independent   |
-//| of BuyBasketTakeProfitPips/SellBasketTakeProfitPips and           |
-//| TradingStartHour/TradingDurationHours.                             |
+//| of BuyBasketTakeProfitPips/SellBasketTakeProfitPips.              |
 //+------------------------------------------------------------------+
 bool IsWithinProfitCloseWindow()
 {

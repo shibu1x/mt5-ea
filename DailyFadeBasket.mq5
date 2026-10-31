@@ -26,12 +26,16 @@ input double   MaxSpreadPips = 1.0;         // Max Spread to Allow New Entries (
 input int      MagicNumber = 8007;          // Magic Number
 
 input group "=== Trading Hours ==="
-input int      TradingStartHour = 1;        // Trading Start Hour (server time, 0-23)
-input int      TradingDurationHours = 23;   // Trading Duration (hours after Trading Start Hour; 0 = no restriction)
+input int      TradingStartHour = 1;         // Trading Start Hour (server time, 0-23)
+input int      TradingDurationHours = 17;    // Trading Duration (hours after Trading Start Hour; 0 = no restriction)
 
 input group "=== Time-Window Profit Close ==="
-input int      ProfitCloseStartHour = 21;   // Profit Close Window Start Hour (server time, 0-23)
-input int      ProfitCloseDurationHours = 2; // Profit Close Window Duration (hours after Profit Close Start Hour; 0 = disabled)
+input int      ProfitCloseStartHour = 18;    // Profit Close Window Start Hour (server time, 0-23)
+input int      ProfitCloseDurationHours = 4; // Profit Close Window Duration (hours after Profit Close Start Hour; 0 = disabled)
+
+input group "=== Nanpin Block Hours ==="
+input int      NanpinBlockStartHour = 23;    // Nanpin Block Start Hour (server time, 0-23)
+input int      NanpinBlockDurationHours = 2; // Nanpin Block Duration (hours after Nanpin Block Start Hour; no nanpin adds in this window; 0 = disabled)
 
 input group "=== Buy Basket Settings ==="
 input bool     BuyOpenNew = true;              // Open New Buy Baskets (false = close-only for an open basket)
@@ -39,6 +43,7 @@ input int      BuyMaxGridLevels = 16;          // Buy Max Grid Levels (0 = disab
 input int      BuyBasketTakeProfitPips = 100;  // Buy Basket Take Profit (pips, volume-weighted avg, 0 = disabled)
 input int      BuyProfitCloseTargetPips = 10;  // Buy Profit Close Target (pips, volume-weighted avg; negative = close even at a loss)
 input double   BuyUpperLimitPrice = 0;         // Buy Upper Limit Price (0 = no limit)
+input double   BuyNanpinUpperLimitPrice = 0;   // Buy Nanpin Upper Limit Price (no nanpin add above this price, 0 = no limit)
 input int      BuyEntryDistancePips = 0;       // Buy Level-0 Entry Distance Below Reference Price (pips, 0 = open at/below reference price; negative = allow entry above reference price)
 input int      BuyPyramidMaxLevels = 0;        // Buy Pyramid Max Levels (0 = disabled)
 
@@ -48,6 +53,7 @@ input int      SellMaxGridLevels = 16;         // Sell Max Grid Levels (0 = disa
 input int      SellBasketTakeProfitPips = 100; // Sell Basket Take Profit (pips, volume-weighted avg, 0 = disabled)
 input int      SellProfitCloseTargetPips = 10; // Sell Profit Close Target (pips, volume-weighted avg; negative = close even at a loss)
 input double   SellLowerLimitPrice = 0;        // Sell Lower Limit Price (0 = no limit)
+input double   SellNanpinLowerLimitPrice = 0;  // Sell Nanpin Lower Limit Price (no nanpin add below this price, 0 = no limit)
 input int      SellEntryDistancePips = 0;      // Sell Level-0 Entry Distance Above Reference Price (pips, 0 = open at/above reference price; negative = allow entry below reference price)
 input int      SellPyramidMaxLevels = 0;       // Sell Pyramid Max Levels (0 = disabled)
 
@@ -70,6 +76,8 @@ double cachedLotSize;
 int symbolDigits;
 int buyUpperLimitInt;
 int sellLowerLimitInt;
+int buyNanpinUpperLimitInt;
+int sellNanpinLowerLimitInt;
 int maxSpreadPrice;
 int referenceMaxDistancePrice;
 int buyEntryDistancePrice;
@@ -78,6 +86,9 @@ int pipFactor;
 bool tradingHoursRestricted;
 int tradingStartMinutes;
 int tradingEndMinutes;
+bool nanpinBlockEnabled;
+int nanpinBlockStartMinutes;
+int nanpinBlockEndMinutes;
 bool profitCloseWindowEnabled;
 int profitCloseStartMinutes;
 int profitCloseEndMinutes;
@@ -136,6 +147,8 @@ int OnInit()
     pyramidStepPrice = PipsToInt(PyramidStepPips);
     buyUpperLimitInt  = BuyUpperLimitPrice  > 0 ? PriceToInt(BuyUpperLimitPrice)  : 0;
     sellLowerLimitInt = SellLowerLimitPrice > 0 ? PriceToInt(SellLowerLimitPrice) : 0;
+    buyNanpinUpperLimitInt  = BuyNanpinUpperLimitPrice  > 0 ? PriceToInt(BuyNanpinUpperLimitPrice)  : 0;
+    sellNanpinLowerLimitInt = SellNanpinLowerLimitPrice > 0 ? PriceToInt(SellNanpinLowerLimitPrice) : 0;
     maxSpreadPrice    = PipsToInt(MaxSpreadPips);
     referenceMaxDistancePrice = PipsToInt(ReferenceMaxDistancePips);
     buyEntryDistancePrice  = PipsToInt(BuyEntryDistancePips);
@@ -145,8 +158,12 @@ int OnInit()
     tradingEndMinutes    = (tradingStartMinutes + TradingDurationHours * 60) % 1440;
     tradingHoursRestricted = (tradingStartMinutes != tradingEndMinutes);
 
+    nanpinBlockStartMinutes = NanpinBlockStartHour * 60;
+    nanpinBlockEndMinutes   = (nanpinBlockStartMinutes + NanpinBlockDurationHours * 60) % 1440;
+    nanpinBlockEnabled      = (nanpinBlockStartMinutes != nanpinBlockEndMinutes);
+
     profitCloseStartMinutes = ProfitCloseStartHour * 60;
-    profitCloseEndMinutes   = (profitCloseStartMinutes + ProfitCloseDurationHours * 60) % 1440;
+    profitCloseEndMinutes  = (profitCloseStartMinutes + ProfitCloseDurationHours * 60) % 1440;
     profitCloseWindowEnabled = (profitCloseStartMinutes != profitCloseEndMinutes);
 
     Print("=== DailyFadeBasket EA Initialization ===");
@@ -166,6 +183,9 @@ int OnInit()
     Print("Trading Hours: ", (tradingHoursRestricted ?
           StringFormat("%02d:00-%02d:%02d (server time)", TradingStartHour, tradingEndMinutes / 60, tradingEndMinutes % 60) :
           "no restriction"));
+    Print("Nanpin Block Hours: ", (nanpinBlockEnabled ?
+          StringFormat("%02d:00-%02d:%02d (server time)", NanpinBlockStartHour, nanpinBlockEndMinutes / 60, nanpinBlockEndMinutes % 60) :
+          "disabled"));
     Print("Profit Close Window: ", (profitCloseWindowEnabled ?
           StringFormat("%02d:00-%02d:%02d (server time), closes a basket at buy %d+ pips / sell %d+ pips", ProfitCloseStartHour,
           profitCloseEndMinutes / 60, profitCloseEndMinutes % 60,
@@ -180,10 +200,12 @@ int OnInit()
           " / sell ", (SellPyramidMaxLevels == 0 ? "disabled" : IntegerToString(SellPyramidMaxLevels)));
     Print("Buy Basket: ", (BuyOpenNew ? "open new" : "close-only"),
           " Upper Limit: ", (buyUpperLimitInt > 0 ? DoubleToString(BuyUpperLimitPrice, symbolDigits) : "none"),
+          " Nanpin Upper Limit: ", (buyNanpinUpperLimitInt > 0 ? DoubleToString(BuyNanpinUpperLimitPrice, symbolDigits) : "none"),
           " Entry Distance Below Reference: ", (buyEntryDistancePrice == 0 ? "at/below reference price" :
           (buyEntryDistancePrice > 0 ? IntegerToString(BuyEntryDistancePips) + " pips" : IntegerToString(-BuyEntryDistancePips) + " pips above reference price allowed")));
     Print("Sell Basket: ", (SellOpenNew ? "open new" : "close-only"),
           " Lower Limit: ", (sellLowerLimitInt > 0 ? DoubleToString(SellLowerLimitPrice, symbolDigits) : "none"),
+          " Nanpin Lower Limit: ", (sellNanpinLowerLimitInt > 0 ? DoubleToString(SellNanpinLowerLimitPrice, symbolDigits) : "none"),
           " Entry Distance Above Reference: ", (sellEntryDistancePrice == 0 ? "at/above reference price" :
           (sellEntryDistancePrice > 0 ? IntegerToString(SellEntryDistancePips) + " pips" : IntegerToString(-SellEntryDistancePips) + " pips below reference price allowed")));
 
@@ -226,6 +248,12 @@ int OnInit()
         return INIT_PARAMETERS_INCORRECT;
     }
 
+    if(BuyNanpinUpperLimitPrice < 0 || SellNanpinLowerLimitPrice < 0)
+    {
+        Print("Error: Nanpin limit prices must be non-negative");
+        return INIT_PARAMETERS_INCORRECT;
+    }
+
     if(BuyBasketTakeProfitPips < 0 || SellBasketTakeProfitPips < 0)
     {
         Print("Error: Basket take profit values must be non-negative");
@@ -241,6 +269,18 @@ int OnInit()
     if(TradingDurationHours < 0)
     {
         Print("Error: Trading duration must be non-negative");
+        return INIT_PARAMETERS_INCORRECT;
+    }
+
+    if(NanpinBlockStartHour < 0 || NanpinBlockStartHour > 23)
+    {
+        Print("Error: Nanpin block start hour must be within 0-23");
+        return INIT_PARAMETERS_INCORRECT;
+    }
+
+    if(NanpinBlockDurationHours < 0)
+    {
+        Print("Error: Nanpin block duration must be non-negative");
         return INIT_PARAMETERS_INCORRECT;
     }
 
@@ -500,9 +540,8 @@ void ManageBasket(bool isBuy, int count, double profit, int extremePriceInt, int
     }
 
     int basketTakeProfitPips = GetBasketTakeProfitPips(isBuy);
-    if(IsWithinTradingHours() &&
-       ((basketTakeProfitPips > 0 && pipsProfit >= basketTakeProfitPips) ||
-        (BasketStopLossPips   > 0 && pipsProfit <= -BasketStopLossPips)))
+    if((basketTakeProfitPips > 0 && pipsProfit >= basketTakeProfitPips) ||
+       (BasketStopLossPips   > 0 && pipsProfit <= -BasketStopLossPips))
     {
         CloseBasket(isBuy, profit, pipsProfit);
         return;
@@ -527,7 +566,8 @@ void ManageBasket(bool isBuy, int count, double profit, int extremePriceInt, int
         bool triggered = isBuy ? (currentPrice <= extremePriceInt - stepPrice)
                                 : (currentPrice >= extremePriceInt + stepPrice);
 
-        if(triggered && IsWithinTradingHours() && IsSpreadAllowed() && IsWithinReferenceDistance(isBuy, currentPrice))
+        if(triggered && !IsWithinNanpinBlockHours() && IsSpreadAllowed() && IsWithinReferenceDistance(isBuy, currentPrice) &&
+           IsWithinNanpinLimit(isBuy, currentPrice))
         {
             OpenGridOrder(isBuy, nanpinCount);
             return;
@@ -548,7 +588,7 @@ void ManageBasket(bool isBuy, int count, double profit, int extremePriceInt, int
         bool pyramidTriggered = isBuy ? (currentPrice >= level0PriceInt + pyramidStep)
                                        : (currentPrice <= level0PriceInt - pyramidStep);
 
-        if(pyramidTriggered && IsWithinTradingHours() && IsSpreadAllowed())
+        if(pyramidTriggered && IsSpreadAllowed())
         {
             OpenGridOrder(isBuy, pyramidCount, true);
         }
@@ -670,6 +710,18 @@ bool IsWithinLimit(bool isBuy, int priceInt)
 }
 
 //+------------------------------------------------------------------+
+//| Nanpin price limit: no grid-level (nanpin) add above              |
+//| BuyNanpinUpperLimitPrice (buy) / below SellNanpinLowerLimitPrice  |
+//| (sell); 0 = no limit. Level-0 entry, pyramid adds and basket      |
+//| TP/SL closing are unaffected.                                     |
+//+------------------------------------------------------------------+
+bool IsWithinNanpinLimit(bool isBuy, int priceInt)
+{
+    if(isBuy) return buyNanpinUpperLimitInt == 0 || priceInt <= buyNanpinUpperLimitInt;
+    return sellNanpinLowerLimitInt == 0 || priceInt >= sellNanpinLowerLimitInt;
+}
+
+//+------------------------------------------------------------------+
 //| Check whether the current spread allows new entries               |
 //+------------------------------------------------------------------+
 bool IsSpreadAllowed()
@@ -680,9 +732,10 @@ bool IsSpreadAllowed()
 }
 
 //+------------------------------------------------------------------+
-//| Check whether the current server time falls within the allowed   |
-//| trading hours window (wraps past midnight if start > end); gates |
-//| both new entries and basket TP/SL closing                        |
+//| Check whether the current server time falls within the level-0   |
+//| entry window (wraps past midnight if start > end); gates only the |
+//| level-0 position that starts a new basket, not nanpin/pyramid     |
+//| adds or basket closing                                            |
 //+------------------------------------------------------------------+
 bool IsWithinTradingHours()
 {
@@ -699,14 +752,32 @@ bool IsWithinTradingHours()
 }
 
 //+------------------------------------------------------------------+
+//| Check whether the current server time falls within the nanpin    |
+//| block window (wraps past midnight if start > end); blocks only    |
+//| nanpin (grid) adds, disabled when NanpinBlockDurationHours == 0   |
+//+------------------------------------------------------------------+
+bool IsWithinNanpinBlockHours()
+{
+    if(!nanpinBlockEnabled) return false;
+
+    MqlDateTime dt;
+    TimeToStruct(TimeCurrent(), dt);
+    int nowMinutes = dt.hour * 60 + dt.min;
+
+    if(nanpinBlockStartMinutes < nanpinBlockEndMinutes)
+        return nowMinutes >= nanpinBlockStartMinutes && nowMinutes < nanpinBlockEndMinutes;
+
+    return nowMinutes >= nanpinBlockStartMinutes || nowMinutes < nanpinBlockEndMinutes;
+}
+
+//+------------------------------------------------------------------+
 //| Check whether the current server time falls within the profit    |
 //| close window (wraps past midnight if start > end, same           |
-//| convention as IsWithinTradingHours()); disabled when              |
+//| convention as IsWithinTradingHours()); disabled when               |
 //| ProfitCloseDurationHours == 0. Gates the extra exit that closes a |
 //| basket once it reaches its side's                                 |
 //| BuyProfitCloseTargetPips/SellProfitCloseTargetPips, independent   |
-//| of BuyBasketTakeProfitPips/SellBasketTakeProfitPips and           |
-//| TradingStartHour/TradingDurationHours.                             |
+//| of BuyBasketTakeProfitPips/SellBasketTakeProfitPips.              |
 //+------------------------------------------------------------------+
 bool IsWithinProfitCloseWindow()
 {
