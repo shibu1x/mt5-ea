@@ -8,6 +8,12 @@
 
 #include <Trade\Trade.mqh>
 
+enum ENUM_BASKET_DIRECTION
+{
+    BASKET_DIRECTION_BUY  = 0, // Buy
+    BASKET_DIRECTION_SELL = 1  // Sell
+};
+
 // Input Parameters
 input group "=== Internal (do not edit) ==="
 input string   EAIdentifier = "DailyFadeBasket";  // EA identifier; a mismatched value (e.g. loaded from another EA's .set file) aborts init
@@ -17,6 +23,7 @@ input int      ReferenceHour = 1;                 // Reference Hour (server time
 input int      ReferenceMaxDistancePips = 130;    // Max Distance from Reference Price to Allow Nanpin (pips, 0 = no limit)
 
 input group "=== Basic Settings ==="
+input ENUM_BASKET_DIRECTION Direction = BASKET_DIRECTION_BUY; // Basket Direction (attach one instance per side, each with its own Magic Number)
 input double   LotSize = 0.01;              // Initial Lot Size
 input double   LotMultiplier = 1.5;         // Lot Multiplier per Grid Level (1.0 = fixed lot)
 input int      GridStepPips = 10;           // Grid Step (pips)
@@ -37,25 +44,15 @@ input group "=== Nanpin Block Hours ==="
 input int      NanpinBlockStartHour = 23;    // Nanpin Block Start Hour (server time, 0-23)
 input int      NanpinBlockDurationHours = 2; // Nanpin Block Duration (hours after Nanpin Block Start Hour; no nanpin adds in this window; 0 = disabled)
 
-input group "=== Buy Basket Settings ==="
-input bool     BuyOpenNew = true;              // Open New Buy Baskets (false = close-only for an open basket)
-input int      BuyMaxGridLevels = 16;          // Buy Max Grid Levels (0 = disabled)
-input int      BuyBasketTakeProfitPips = 100;  // Buy Basket Take Profit (pips, volume-weighted avg, 0 = disabled)
-input int      BuyProfitCloseTargetPips = 10;  // Buy Profit Close Target (pips, volume-weighted avg; negative = close even at a loss)
-input double   BuyUpperLimitPrice = 0;         // Buy Upper Limit Price (0 = no limit)
-input double   BuyNanpinUpperLimitPrice = 0;   // Buy Nanpin Upper Limit Price (no nanpin add above this price, 0 = no limit)
-input int      BuyEntryDistancePips = 0;       // Buy Level-0 Entry Distance Below Reference Price (pips, 0 = open at/below reference price; negative = allow entry above reference price)
-input int      BuyPyramidMaxLevels = 0;        // Buy Pyramid Max Levels (0 = disabled)
-
-input group "=== Sell Basket Settings ==="
-input bool     SellOpenNew = true;             // Open New Sell Baskets (false = close-only for an open basket)
-input int      SellMaxGridLevels = 16;         // Sell Max Grid Levels (0 = disabled)
-input int      SellBasketTakeProfitPips = 100; // Sell Basket Take Profit (pips, volume-weighted avg, 0 = disabled)
-input int      SellProfitCloseTargetPips = 10; // Sell Profit Close Target (pips, volume-weighted avg; negative = close even at a loss)
-input double   SellLowerLimitPrice = 0;        // Sell Lower Limit Price (0 = no limit)
-input double   SellNanpinLowerLimitPrice = 0;  // Sell Nanpin Lower Limit Price (no nanpin add below this price, 0 = no limit)
-input int      SellEntryDistancePips = 0;      // Sell Level-0 Entry Distance Above Reference Price (pips, 0 = open at/above reference price; negative = allow entry below reference price)
-input int      SellPyramidMaxLevels = 0;       // Sell Pyramid Max Levels (0 = disabled)
+input group "=== Basket Settings ==="
+input bool     OpenNew = true;               // Open New Baskets (false = close-only for an open basket)
+input int      MaxGridLevels = 16;           // Max Grid Levels (0 = disabled)
+input int      BasketTakeProfitPips = 100;   // Basket Take Profit (pips, volume-weighted avg, 0 = disabled)
+input int      ProfitCloseTargetPips = 10;   // Profit Close Target (pips, volume-weighted avg; negative = close even at a loss)
+input double   EntryLimitPrice = 0;          // Entry Limit Price (buy: no entry above this price; sell: no entry below this price; 0 = no limit)
+input double   NanpinLimitPrice = 0;         // Nanpin Limit Price (buy: no nanpin add above this price; sell: no nanpin add below this price; 0 = no limit)
+input int      EntryDistancePips = 0;        // Level-0 Entry Distance from Reference Price (pips; buy: below it, sell: above it; 0 = open at/beyond reference price; negative = allow entry before reaching reference price)
+input int      PyramidMaxLevels = 0;         // Pyramid Max Levels (0 = disabled)
 
 input group "=== Pyramiding ==="
 input int      PyramidStepPips = 10;           // Pyramid Step (pips): distance beyond the basket's best open price before adding a level
@@ -67,21 +64,18 @@ input bool     EnableBacktestCompleteNotification = false; // Send a push notifi
 
 // Global Variables
 CTrade trade;
-ulong  buyTickets[];
-ulong  sellTickets[];
+ulong  basketTickets[];
+bool isBuy;
 int gridStepPrice;
 int pyramidStepPrice;
 double pointValue;
 double cachedLotSize;
 int symbolDigits;
-int buyUpperLimitInt;
-int sellLowerLimitInt;
-int buyNanpinUpperLimitInt;
-int sellNanpinLowerLimitInt;
+int entryLimitInt;
+int nanpinLimitInt;
 int maxSpreadPrice;
 int referenceMaxDistancePrice;
-int buyEntryDistancePrice;
-int sellEntryDistancePrice;
+int entryDistancePrice;
 int pipFactor;
 bool tradingHoursRestricted;
 int tradingStartMinutes;
@@ -138,6 +132,7 @@ int OnInit()
     trade.SetDeviationInPoints(10);
     trade.SetTypeFilling(ORDER_FILLING_FOK);
 
+    isBuy         = (Direction == BASKET_DIRECTION_BUY);
     pointValue    = _Point;
     symbolDigits  = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
     pipFactor     = (symbolDigits == 3 || symbolDigits == 5) ? 10 : 100;
@@ -145,14 +140,11 @@ int OnInit()
                     MathMin(SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX), LotSize));
     gridStepPrice = PipsToInt(GridStepPips);
     pyramidStepPrice = PipsToInt(PyramidStepPips);
-    buyUpperLimitInt  = BuyUpperLimitPrice  > 0 ? PriceToInt(BuyUpperLimitPrice)  : 0;
-    sellLowerLimitInt = SellLowerLimitPrice > 0 ? PriceToInt(SellLowerLimitPrice) : 0;
-    buyNanpinUpperLimitInt  = BuyNanpinUpperLimitPrice  > 0 ? PriceToInt(BuyNanpinUpperLimitPrice)  : 0;
-    sellNanpinLowerLimitInt = SellNanpinLowerLimitPrice > 0 ? PriceToInt(SellNanpinLowerLimitPrice) : 0;
+    entryLimitInt   = EntryLimitPrice  > 0 ? PriceToInt(EntryLimitPrice)  : 0;
+    nanpinLimitInt  = NanpinLimitPrice > 0 ? PriceToInt(NanpinLimitPrice) : 0;
     maxSpreadPrice    = PipsToInt(MaxSpreadPips);
     referenceMaxDistancePrice = PipsToInt(ReferenceMaxDistancePips);
-    buyEntryDistancePrice  = PipsToInt(BuyEntryDistancePips);
-    sellEntryDistancePrice = PipsToInt(SellEntryDistancePips);
+    entryDistancePrice = PipsToInt(EntryDistancePips);
 
     tradingStartMinutes  = TradingStartHour * 60;
     tradingEndMinutes    = (tradingStartMinutes + TradingDurationHours * 60) % 1440;
@@ -167,18 +159,18 @@ int OnInit()
     profitCloseWindowEnabled = (profitCloseStartMinutes != profitCloseEndMinutes);
 
     Print("=== DailyFadeBasket EA Initialization ===");
+    Print("Direction: ", (isBuy ? "buy" : "sell"), "  Magic: ", MagicNumber, "  ", (OpenNew ? "open new" : "close-only"));
     Print("Entry Trigger: capture the ", ReferenceHour, ":00 (server time) open as the daily reference price, ",
-          "then open a buy basket once price has moved ", BuyEntryDistancePips,
-          " pips below it and a sell basket once price has moved ", SellEntryDistancePips,
-          " pips above it (negative = allow entry before price reaches the reference; each once per day per side)");
+          "then open a ", (isBuy ? "buy" : "sell"), " basket once price has moved ", EntryDistancePips,
+          (isBuy ? " pips below it" : " pips above it"),
+          " (negative = allow entry before price reaches the reference)");
     Print("Nanpin Stop Distance: ", (referenceMaxDistancePrice > 0 ?
           DoubleToString(ReferenceMaxDistancePips, 1) + " pips from the reference price" : "no limit"));
     Print("Grid Step: ", GridStepPips, " pips (", DoubleToString(gridStepPrice * pointValue, symbolDigits),
           ")  Step Multiplier: ", GridStepMultiplier);
     Print("Initial Lot: ", DoubleToString(cachedLotSize, 2),
           "  Multiplier: ", LotMultiplier,
-          "  Max Levels: buy ", (GetMaxGridLevels(true)  == 0 ? "disabled" : IntegerToString(GetMaxGridLevels(true))),
-          " / sell ", (GetMaxGridLevels(false) == 0 ? "disabled" : IntegerToString(GetMaxGridLevels(false))));
+          "  Max Levels: ", (MaxGridLevels == 0 ? "disabled" : IntegerToString(MaxGridLevels)));
     Print("Max Spread: ", (maxSpreadPrice > 0 ? (DoubleToString(MaxSpreadPips, 1) + " pips") : "no limit"));
     Print("Trading Hours: ", (tradingHoursRestricted ?
           StringFormat("%02d:00-%02d:%02d (server time)", TradingStartHour, tradingEndMinutes / 60, tradingEndMinutes % 60) :
@@ -187,30 +179,22 @@ int OnInit()
           StringFormat("%02d:00-%02d:%02d (server time)", NanpinBlockStartHour, nanpinBlockEndMinutes / 60, nanpinBlockEndMinutes % 60) :
           "disabled"));
     Print("Profit Close Window: ", (profitCloseWindowEnabled ?
-          StringFormat("%02d:00-%02d:%02d (server time), closes a basket at buy %d+ pips / sell %d+ pips", ProfitCloseStartHour,
-          profitCloseEndMinutes / 60, profitCloseEndMinutes % 60,
-          BuyProfitCloseTargetPips, SellProfitCloseTargetPips) :
+          StringFormat("%02d:00-%02d:%02d (server time), closes the basket at %d+ pips", ProfitCloseStartHour,
+          profitCloseEndMinutes / 60, profitCloseEndMinutes % 60, ProfitCloseTargetPips) :
           "disabled"));
-    Print("Basket TP: buy ", (BuyBasketTakeProfitPips  > 0 ? IntegerToString(BuyBasketTakeProfitPips)  + " pips" : "disabled"),
-          " / sell ", (SellBasketTakeProfitPips > 0 ? IntegerToString(SellBasketTakeProfitPips) + " pips" : "disabled"),
+    Print("Basket TP: ", (BasketTakeProfitPips > 0 ? IntegerToString(BasketTakeProfitPips) + " pips" : "disabled"),
           "  Basket SL: ", (BasketStopLossPips > 0 ? IntegerToString(BasketStopLossPips) + " pips" : "disabled"));
     Print("Pyramiding: step ", PyramidStepPips, " pips (x", DoubleToString(PyramidStepMultiplier, 2),
           "/level), lot x", DoubleToString(PyramidLotMultiplier, 2),
-          "/level  Max Levels: buy ", (BuyPyramidMaxLevels  == 0 ? "disabled" : IntegerToString(BuyPyramidMaxLevels)),
-          " / sell ", (SellPyramidMaxLevels == 0 ? "disabled" : IntegerToString(SellPyramidMaxLevels)));
-    Print("Buy Basket: ", (BuyOpenNew ? "open new" : "close-only"),
-          " Upper Limit: ", (buyUpperLimitInt > 0 ? DoubleToString(BuyUpperLimitPrice, symbolDigits) : "none"),
-          " Nanpin Upper Limit: ", (buyNanpinUpperLimitInt > 0 ? DoubleToString(BuyNanpinUpperLimitPrice, symbolDigits) : "none"),
-          " Entry Distance Below Reference: ", (buyEntryDistancePrice == 0 ? "at/below reference price" :
-          (buyEntryDistancePrice > 0 ? IntegerToString(BuyEntryDistancePips) + " pips" : IntegerToString(-BuyEntryDistancePips) + " pips above reference price allowed")));
-    Print("Sell Basket: ", (SellOpenNew ? "open new" : "close-only"),
-          " Lower Limit: ", (sellLowerLimitInt > 0 ? DoubleToString(SellLowerLimitPrice, symbolDigits) : "none"),
-          " Nanpin Lower Limit: ", (sellNanpinLowerLimitInt > 0 ? DoubleToString(SellNanpinLowerLimitPrice, symbolDigits) : "none"),
-          " Entry Distance Above Reference: ", (sellEntryDistancePrice == 0 ? "at/above reference price" :
-          (sellEntryDistancePrice > 0 ? IntegerToString(SellEntryDistancePips) + " pips" : IntegerToString(-SellEntryDistancePips) + " pips below reference price allowed")));
+          "/level  Max Levels: ", (PyramidMaxLevels == 0 ? "disabled" : IntegerToString(PyramidMaxLevels)));
+    Print("Entry Limit: ", (entryLimitInt > 0 ? DoubleToString(EntryLimitPrice, symbolDigits) : "none"),
+          "  Nanpin Limit: ", (nanpinLimitInt > 0 ? DoubleToString(NanpinLimitPrice, symbolDigits) : "none"),
+          "  Entry Distance from Reference: ", (entryDistancePrice == 0 ? (isBuy ? "at/below reference price" : "at/above reference price") :
+          (entryDistancePrice > 0 ? IntegerToString(EntryDistancePips) + " pips" :
+          IntegerToString(-EntryDistancePips) + (isBuy ? " pips above reference price allowed" : " pips below reference price allowed"))));
 
-    // Both sides may be close-only at once: a pure wind-down of open baskets
-    // with no new entries is a valid configuration, so it is not rejected here.
+    // OpenNew = false is a pure wind-down of an open basket with no new
+    // entries; it is a valid configuration, so it is not rejected here.
 
     if(_Period != PERIOD_H1)
     {
@@ -242,21 +226,21 @@ int OnInit()
         return INIT_PARAMETERS_INCORRECT;
     }
 
-    if(BuyMaxGridLevels < 0 || SellMaxGridLevels < 0)
+    if(MaxGridLevels < 0)
     {
-        Print("Error: Max grid levels values must be non-negative");
+        Print("Error: Max grid levels must be non-negative");
         return INIT_PARAMETERS_INCORRECT;
     }
 
-    if(BuyNanpinUpperLimitPrice < 0 || SellNanpinLowerLimitPrice < 0)
+    if(EntryLimitPrice < 0 || NanpinLimitPrice < 0)
     {
-        Print("Error: Nanpin limit prices must be non-negative");
+        Print("Error: Entry / nanpin limit prices must be non-negative");
         return INIT_PARAMETERS_INCORRECT;
     }
 
-    if(BuyBasketTakeProfitPips < 0 || SellBasketTakeProfitPips < 0)
+    if(BasketTakeProfitPips < 0 || BasketStopLossPips < 0)
     {
-        Print("Error: Basket take profit values must be non-negative");
+        Print("Error: Basket take profit / stop loss must be non-negative");
         return INIT_PARAMETERS_INCORRECT;
     }
 
@@ -314,9 +298,9 @@ int OnInit()
         return INIT_PARAMETERS_INCORRECT;
     }
 
-    if(BuyPyramidMaxLevels < 0 || SellPyramidMaxLevels < 0)
+    if(PyramidMaxLevels < 0)
     {
-        Print("Error: Pyramid max levels values must be non-negative");
+        Print("Error: Pyramid max levels must be non-negative");
         return INIT_PARAMETERS_INCORRECT;
     }
 
@@ -351,18 +335,15 @@ void OnTick()
 {
     UpdateReference();
 
-    int    buyCount = 0, sellCount = 0;
-    double buyProfit = 0, sellProfit = 0;
-    int    buyExtremePriceInt = 999999999, sellExtremePriceInt = 0;
-    int    buyLevel0PriceInt = 0, sellLevel0PriceInt = 0;
-    int    buyPyramidCount = 0, sellPyramidCount = 0;
-    double buyPipsProfit = 0, sellPipsProfit = 0;
+    int    count = 0;
+    double profit = 0;
+    int    extremePriceInt = isBuy ? 999999999 : 0;
+    int    level0PriceInt = 0;
+    int    pyramidCount = 0;
+    double pipsProfit = 0;
 
-    CollectBasketData(buyCount, buyProfit, buyExtremePriceInt, buyLevel0PriceInt, buyPyramidCount, buyPipsProfit,
-                       sellCount, sellProfit, sellExtremePriceInt, sellLevel0PriceInt, sellPyramidCount, sellPipsProfit);
-
-    ManageBasket(true,  buyCount,  buyProfit,  buyExtremePriceInt,  buyLevel0PriceInt,  buyPyramidCount,  buyPipsProfit);
-    ManageBasket(false, sellCount, sellProfit, sellExtremePriceInt, sellLevel0PriceInt, sellPyramidCount, sellPipsProfit);
+    CollectBasketData(count, profit, extremePriceInt, level0PriceInt, pyramidCount, pipsProfit);
+    ManageBasket(count, profit, extremePriceInt, level0PriceInt, pyramidCount, pipsProfit);
 }
 
 //+------------------------------------------------------------------+
@@ -434,36 +415,28 @@ void UpdateReference()
 }
 
 //+------------------------------------------------------------------+
-//| Single PositionsTotal() pass that fills in both baskets' status  |
+//| Single PositionsTotal() pass that fills in the basket's status   |
 //| (count, floating profit, volume-weighted average pips profit,    |
 //| adverse extreme open price, level-0 open price, pyramid level     |
-//| count) in one scan instead of one scan per direction, and caches  |
-//| each basket's tickets in buyTickets[] / sellTickets[] so           |
-//| CloseBasket() can close by ticket instead of re-scanning all      |
-//| positions. Each side's mark price is the price a position of      |
-//| that direction would actually close at (Bid for buy, Ask for     |
+//| count) for this EA's direction, and caches its tickets in         |
+//| basketTickets[] so CloseBasket() can close by ticket instead of   |
+//| re-scanning all positions. The mark price is the price a position |
+//| of this direction would actually close at (Bid for buy, Ask for   |
 //| sell), matching what CloseBasket() will actually realize.         |
-//| buyExtremePriceInt/sellExtremePriceInt is the worst (most         |
-//| adverse) open price on that side, used by the nanpin grid;        |
-//| buyLevel0PriceInt/sellLevel0PriceInt is the open price of the     |
-//| basket's level-0 position (comment "Basket L0"), used as the      |
-//| fixed anchor for the pyramid add. A position's comment starting   |
-//| with "Basket P" (set by OpenGridOrder(..., true)) is a pyramid    |
-//| add and is counted in buyPyramidCount/sellPyramidCount, which     |
-//| ManageBasket() subtracts from count to get the nanpin-only level  |
-//| count.                                                             |
+//| extremePriceInt is the worst (most adverse) open price, used by   |
+//| the nanpin grid; level0PriceInt is the open price of the basket's |
+//| level-0 position (comment "Basket L0"), used as the fixed anchor  |
+//| for the pyramid add. A position's comment starting with           |
+//| "Basket P" (set by OpenGridOrder(..., true)) is a pyramid add and |
+//| is counted in pyramidCount, which ManageBasket() subtracts from   |
+//| count to get the nanpin-only level count.                         |
 //+------------------------------------------------------------------+
-void CollectBasketData(int &buyCount, double &buyProfit, int &buyExtremePriceInt, int &buyLevel0PriceInt, int &buyPyramidCount, double &buyPipsProfit,
-                        int &sellCount, double &sellProfit, int &sellExtremePriceInt, int &sellLevel0PriceInt, int &sellPyramidCount, double &sellPipsProfit)
+void CollectBasketData(int &count, double &profit, int &extremePriceInt, int &level0PriceInt, int &pyramidCount, double &pipsProfit)
 {
-    ArrayResize(buyTickets, 0);
-    ArrayResize(sellTickets, 0);
+    ArrayResize(basketTickets, 0);
 
-    double buyWeightedSum = 0, buyVolume = 0;
-    double sellWeightedSum = 0, sellVolume = 0;
-
-    int buyMarkPriceInt  = PriceToInt(SymbolInfoDouble(_Symbol, SYMBOL_BID));
-    int sellMarkPriceInt = PriceToInt(SymbolInfoDouble(_Symbol, SYMBOL_ASK));
+    double weightedSum = 0, totalVolume = 0;
+    int markPriceInt = PriceToInt(SymbolInfoDouble(_Symbol, isBuy ? SYMBOL_BID : SYMBOL_ASK));
 
     for(int i = PositionsTotal() - 1; i >= 0; i--)
     {
@@ -472,85 +445,61 @@ void CollectBasketData(int &buyCount, double &buyProfit, int &buyExtremePriceInt
         if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
         if(PositionGetInteger(POSITION_MAGIC) != MagicNumber) continue;
 
-        ENUM_POSITION_TYPE type = (ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE);
-        bool isBuy = (type == POSITION_TYPE_BUY);
+        bool posIsBuy = ((ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+        if(posIsBuy != isBuy) continue;
+
         double volume = PositionGetDouble(POSITION_VOLUME);
         int openPrice = PriceToInt(PositionGetDouble(POSITION_PRICE_OPEN));
-        double posProfit = PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
         string comment = PositionGetString(POSITION_COMMENT);
-        bool isPyramid = (StringFind(comment, "Basket P") == 0);
-        bool isLevel0  = (comment == "Basket L0");
 
-        if(isBuy)
-        {
-            buyCount++;
-            buyProfit += posProfit;
-            buyWeightedSum += (buyMarkPriceInt - openPrice) * volume;
-            buyVolume += volume;
-            if(openPrice < buyExtremePriceInt) buyExtremePriceInt = openPrice;
-            if(isLevel0) buyLevel0PriceInt = openPrice;
-            if(isPyramid) buyPyramidCount++;
+        count++;
+        profit += PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
+        weightedSum += (isBuy ? (markPriceInt - openPrice) : (openPrice - markPriceInt)) * volume;
+        totalVolume += volume;
+        if(isBuy ? (openPrice < extremePriceInt) : (openPrice > extremePriceInt)) extremePriceInt = openPrice;
+        if(comment == "Basket L0") level0PriceInt = openPrice;
+        if(StringFind(comment, "Basket P") == 0) pyramidCount++;
 
-            int n = ArraySize(buyTickets);
-            ArrayResize(buyTickets, n + 1);
-            buyTickets[n] = ticket;
-        }
-        else
-        {
-            sellCount++;
-            sellProfit += posProfit;
-            sellWeightedSum += (openPrice - sellMarkPriceInt) * volume;
-            sellVolume += volume;
-            if(openPrice > sellExtremePriceInt) sellExtremePriceInt = openPrice;
-            if(isLevel0) sellLevel0PriceInt = openPrice;
-            if(isPyramid) sellPyramidCount++;
-
-            int n = ArraySize(sellTickets);
-            ArrayResize(sellTickets, n + 1);
-            sellTickets[n] = ticket;
-        }
+        int n = ArraySize(basketTickets);
+        ArrayResize(basketTickets, n + 1);
+        basketTickets[n] = ticket;
     }
 
-    buyPipsProfit  = buyVolume  > 0 ? (buyWeightedSum  / buyVolume)  / pipFactor : 0;
-    sellPipsProfit = sellVolume > 0 ? (sellWeightedSum / sellVolume) / pipFactor : 0;
+    pipsProfit = totalVolume > 0 ? (weightedSum / totalVolume) / pipFactor : 0;
 }
 
 //+------------------------------------------------------------------+
-//| Manage a basket: open the initial position, add grid levels as   |
+//| Manage the basket: open the initial position, add grid levels as |
 //| price moves further against the basket (nanpin) or in its favor  |
 //| (pyramid), and close the whole basket once the take profit /      |
 //| stop loss target is reached                                       |
 //+------------------------------------------------------------------+
-void ManageBasket(bool isBuy, int count, double profit, int extremePriceInt, int level0PriceInt, int pyramidCount, double pipsProfit)
+void ManageBasket(int count, double profit, int extremePriceInt, int level0PriceInt, int pyramidCount, double pipsProfit)
 {
     int currentPrice = isBuy ? PriceToInt(SymbolInfoDouble(_Symbol, SYMBOL_ASK))
                               : PriceToInt(SymbolInfoDouble(_Symbol, SYMBOL_BID));
 
-    // A close-only side never starts a new basket; an already-open one is still
+    // A close-only EA never starts a new basket; an already-open one is still
     // managed (grid adds + TP/SL) so it can wind down.
-    bool openNew = isBuy ? BuyOpenNew : SellOpenNew;
-
     if(count == 0)
     {
-        if(openNew && IsWithinTradingHours() && IsWithinLimit(isBuy, currentPrice) && IsSpreadAllowed() && referenceReady && HasReachedEntryDistance(isBuy, currentPrice))
+        if(OpenNew && IsWithinTradingHours() && IsWithinLimit(currentPrice) && IsSpreadAllowed() && referenceReady && HasReachedEntryDistance(currentPrice))
         {
-            OpenGridOrder(isBuy, 0);
+            OpenGridOrder(0);
         }
         return;
     }
 
-    int basketTakeProfitPips = GetBasketTakeProfitPips(isBuy);
-    if((basketTakeProfitPips > 0 && pipsProfit >= basketTakeProfitPips) ||
+    if((BasketTakeProfitPips > 0 && pipsProfit >= BasketTakeProfitPips) ||
        (BasketStopLossPips   > 0 && pipsProfit <= -BasketStopLossPips))
     {
-        CloseBasket(isBuy, profit, pipsProfit);
+        CloseBasket(profit, pipsProfit);
         return;
     }
 
-    int profitCloseTargetPips = GetProfitCloseTargetPips(isBuy);
-    if(IsWithinProfitCloseWindow() && pipsProfit >= profitCloseTargetPips)
+    if(IsWithinProfitCloseWindow() && pipsProfit >= ProfitCloseTargetPips)
     {
-        CloseBasket(isBuy, profit, pipsProfit);
+        CloseBasket(profit, pipsProfit);
         return;
     }
 
@@ -559,17 +508,16 @@ void ManageBasket(bool isBuy, int count, double profit, int extremePriceInt, int
     // nanpin step/lot progression (CalculateGridStepPrice/CalculateLotSize) or
     // its own level cap.
     int nanpinCount = count - pyramidCount;
-    int maxLevels = GetMaxGridLevels(isBuy);
-    if(maxLevels > 0 && nanpinCount < maxLevels)
+    if(MaxGridLevels > 0 && nanpinCount < MaxGridLevels)
     {
         int stepPrice = CalculateGridStepPrice(nanpinCount);
         bool triggered = isBuy ? (currentPrice <= extremePriceInt - stepPrice)
                                 : (currentPrice >= extremePriceInt + stepPrice);
 
-        if(triggered && !IsWithinNanpinBlockHours() && IsSpreadAllowed() && IsWithinReferenceDistance(isBuy, currentPrice) &&
-           IsWithinNanpinLimit(isBuy, currentPrice))
+        if(triggered && !IsWithinNanpinBlockHours() && IsSpreadAllowed() && IsWithinReferenceDistance(currentPrice) &&
+           IsWithinNanpinLimit(currentPrice))
         {
-            OpenGridOrder(isBuy, nanpinCount);
+            OpenGridOrder(nanpinCount);
             return;
         }
     }
@@ -579,10 +527,9 @@ void ManageBasket(bool isBuy, int count, double profit, int extremePriceInt, int
     // price, a fixed anchor) by a pyramid step - its own step/lot
     // multipliers and level cap, independent of the nanpin progression above.
     // Not gated by IsWithinReferenceDistance(), which is a nanpin-only
-    // stop-distance filter. A max level of 0 disables pyramiding for that
-    // side entirely, same convention as MaxGridLevels for the nanpin grid.
-    int pyramidMaxLevels = GetPyramidMaxLevels(isBuy);
-    if(pyramidMaxLevels > 0 && pyramidCount < pyramidMaxLevels)
+    // stop-distance filter. A max level of 0 disables pyramiding entirely,
+    // same convention as MaxGridLevels for the nanpin grid.
+    if(PyramidMaxLevels > 0 && pyramidCount < PyramidMaxLevels)
     {
         int pyramidStep = CalculatePyramidStepPrice(pyramidCount);
         bool pyramidTriggered = isBuy ? (currentPrice >= level0PriceInt + pyramidStep)
@@ -590,92 +537,49 @@ void ManageBasket(bool isBuy, int count, double profit, int extremePriceInt, int
 
         if(pyramidTriggered && IsSpreadAllowed())
         {
-            OpenGridOrder(isBuy, pyramidCount, true);
+            OpenGridOrder(pyramidCount, true);
         }
     }
 }
 
 //+------------------------------------------------------------------+
 //| Nanpin stop-distance filter: once price has moved more than      |
-//| ReferenceMaxDistancePips away from this side's entry basis       |
-//| (either direction), grid-level additions are suspended - the     |
-//| basket is still monitored for TP/SL and the level-0 entry is     |
-//| unaffected. The entry basis is the reference price adjusted by   |
-//| this side's entry distance - referencePriceInt - buyEntryDistancePrice |
-//| for buy, referencePriceInt + sellEntryDistancePrice for sell -   |
-//| i.e. the same price level HasReachedEntryDistance() requires     |
-//| price to have reached before level 0 may open. 0 = no limit.     |
+//| ReferenceMaxDistancePips away from the entry basis (either        |
+//| direction), grid-level additions are suspended - the basket is    |
+//| still monitored for TP/SL and the level-0 entry is unaffected.    |
+//| The entry basis is the reference price adjusted by the entry      |
+//| distance - referencePriceInt - entryDistancePrice for buy,        |
+//| referencePriceInt + entryDistancePrice for sell - i.e. the same   |
+//| price level HasReachedEntryDistance() requires price to have      |
+//| reached before level 0 may open. 0 = no limit.                    |
 //+------------------------------------------------------------------+
-bool IsWithinReferenceDistance(bool isBuy, int currentPriceInt)
+bool IsWithinReferenceDistance(int currentPriceInt)
 {
     if(referenceMaxDistancePrice <= 0) return true;
     if(!referenceReady) return true;
 
-    int distancePrice = isBuy ? buyEntryDistancePrice : sellEntryDistancePrice;
-    int basePriceInt = isBuy ? (referencePriceInt - distancePrice) : (referencePriceInt + distancePrice);
+    int basePriceInt = isBuy ? (referencePriceInt - entryDistancePrice) : (referencePriceInt + entryDistancePrice);
     return MathAbs(currentPriceInt - basePriceInt) <= referenceMaxDistancePrice;
 }
 
 //+------------------------------------------------------------------+
 //| Fade entry-distance gate for a new basket's level-0 position:    |
-//| requires price to have already moved BuyEntryDistancePips below  |
-//| (buy) / SellEntryDistancePips above (sell) today's reference      |
-//| price before that side may open - a distance of 0 requires price |
-//| to be at or beyond the reference price itself (buy: at/below it, |
-//| sell: at/above it). A negative distance relaxes the gate so that |
-//| side may open before price reaches the reference (buy: still up  |
-//| to |distance| pips above it; sell: still up to |distance| pips   |
-//| below it). Only applies to the position that starts a new        |
-//| basket, not grid-level additions.                                 |
+//| requires price to have already moved EntryDistancePips below     |
+//| (buy) / above (sell) today's reference price before the basket    |
+//| may open - a distance of 0 requires price to be at or beyond the |
+//| reference price itself (buy: at/below it, sell: at/above it). A   |
+//| negative distance relaxes the gate so the basket may open before |
+//| price reaches the reference (buy: still up to |distance| pips    |
+//| above it; sell: still up to |distance| pips below it). Only      |
+//| applies to the position that starts a new basket, not grid-level |
+//| additions.                                                        |
 //+------------------------------------------------------------------+
-bool HasReachedEntryDistance(bool isBuy, int currentPriceInt)
+bool HasReachedEntryDistance(int currentPriceInt)
 {
     if(!referenceReady) return false;
 
-    int distancePrice = isBuy ? buyEntryDistancePrice : sellEntryDistancePrice;
-    return isBuy ? (currentPriceInt <= referencePriceInt - distancePrice)
-                 : (currentPriceInt >= referencePriceInt + distancePrice);
-}
-
-//+------------------------------------------------------------------+
-//| Resolve the effective max grid levels for a basket: the          |
-//| per-direction BuyMaxGridLevels / SellMaxGridLevels (0 =          |
-//| disabled - the nanpin grid has no unlimited mode).               |
-//+------------------------------------------------------------------+
-int GetMaxGridLevels(bool isBuy)
-{
-    return isBuy ? BuyMaxGridLevels : SellMaxGridLevels;
-}
-
-//+------------------------------------------------------------------+
-//| Resolve the effective pyramid max levels for a basket: the        |
-//| per-direction BuyPyramidMaxLevels / SellPyramidMaxLevels (0 =     |
-//| disabled, same convention as MaxGridLevels for the nanpin grid).  |
-//+------------------------------------------------------------------+
-int GetPyramidMaxLevels(bool isBuy)
-{
-    return isBuy ? BuyPyramidMaxLevels : SellPyramidMaxLevels;
-}
-
-//+------------------------------------------------------------------+
-//| Resolve the effective basket take profit for a basket: the       |
-//| per-direction BuyBasketTakeProfitPips / SellBasketTakeProfitPips |
-//| (0 = disabled).                                                  |
-//+------------------------------------------------------------------+
-int GetBasketTakeProfitPips(bool isBuy)
-{
-    return isBuy ? BuyBasketTakeProfitPips : SellBasketTakeProfitPips;
-}
-
-//+------------------------------------------------------------------+
-//| Resolve the effective time-window profit close target for a      |
-//| basket: the per-direction BuyProfitCloseTargetPips /              |
-//| SellProfitCloseTargetPips (always active while the profit close  |
-//| window is enabled; negative closes even at a loss).              |
-//+------------------------------------------------------------------+
-int GetProfitCloseTargetPips(bool isBuy)
-{
-    return isBuy ? BuyProfitCloseTargetPips : SellProfitCloseTargetPips;
+    return isBuy ? (currentPriceInt <= referencePriceInt - entryDistancePrice)
+                 : (currentPriceInt >= referencePriceInt + entryDistancePrice);
 }
 
 //+------------------------------------------------------------------+
@@ -698,27 +602,25 @@ int CalculatePyramidStepPrice(int level)
 
 //+------------------------------------------------------------------+
 //| Check whether a price is within the basket's initial-entry limit |
-//| (buy: at or below BuyUpperLimitPrice; sell: at or above           |
-//| SellLowerLimitPrice); a limit of 0 means no restriction. Only    |
-//| applies to the position that starts a new basket, not grid-level |
-//| additions.                                                        |
+//| (buy: at or below EntryLimitPrice; sell: at or above it); a       |
+//| limit of 0 means no restriction. Only applies to the position    |
+//| that starts a new basket, not grid-level additions.               |
 //+------------------------------------------------------------------+
-bool IsWithinLimit(bool isBuy, int priceInt)
+bool IsWithinLimit(int priceInt)
 {
-    if(isBuy) return buyUpperLimitInt == 0 || priceInt <= buyUpperLimitInt;
-    return sellLowerLimitInt == 0 || priceInt >= sellLowerLimitInt;
+    if(entryLimitInt == 0) return true;
+    return isBuy ? (priceInt <= entryLimitInt) : (priceInt >= entryLimitInt);
 }
 
 //+------------------------------------------------------------------+
 //| Nanpin price limit: no grid-level (nanpin) add above              |
-//| BuyNanpinUpperLimitPrice (buy) / below SellNanpinLowerLimitPrice  |
-//| (sell); 0 = no limit. Level-0 entry, pyramid adds and basket      |
-//| TP/SL closing are unaffected.                                     |
+//| NanpinLimitPrice (buy) / below it (sell); 0 = no limit. Level-0   |
+//| entry, pyramid adds and basket TP/SL closing are unaffected.      |
 //+------------------------------------------------------------------+
-bool IsWithinNanpinLimit(bool isBuy, int priceInt)
+bool IsWithinNanpinLimit(int priceInt)
 {
-    if(isBuy) return buyNanpinUpperLimitInt == 0 || priceInt <= buyNanpinUpperLimitInt;
-    return sellNanpinLowerLimitInt == 0 || priceInt >= sellNanpinLowerLimitInt;
+    if(nanpinLimitInt == 0) return true;
+    return isBuy ? (priceInt <= nanpinLimitInt) : (priceInt >= nanpinLimitInt);
 }
 
 //+------------------------------------------------------------------+
@@ -774,10 +676,9 @@ bool IsWithinNanpinBlockHours()
 //| Check whether the current server time falls within the profit    |
 //| close window (wraps past midnight if start > end, same           |
 //| convention as IsWithinTradingHours()); disabled when               |
-//| ProfitCloseDurationHours == 0. Gates the extra exit that closes a |
-//| basket once it reaches its side's                                 |
-//| BuyProfitCloseTargetPips/SellProfitCloseTargetPips, independent   |
-//| of BuyBasketTakeProfitPips/SellBasketTakeProfitPips.              |
+//| ProfitCloseDurationHours == 0. Gates the extra exit that closes   |
+//| the basket once it reaches ProfitCloseTargetPips, independent of  |
+//| BasketTakeProfitPips.                                             |
 //+------------------------------------------------------------------+
 bool IsWithinProfitCloseWindow()
 {
@@ -826,14 +727,14 @@ double CalculatePyramidLotSize(int level)
 }
 
 //+------------------------------------------------------------------+
-//| Open a market order for the next level of a basket - a nanpin    |
+//| Open a market order for the next level of the basket - a nanpin  |
 //| (adverse-move) grid add by default, or a pyramid (favorable-move) |
 //| add when isPyramid is true, which uses PyramidLotMultiplier for   |
 //| lot sizing and a distinct "Basket P%d" comment so                 |
 //| CollectBasketData() can count pyramid levels separately from      |
 //| nanpin levels.                                                    |
 //+------------------------------------------------------------------+
-bool OpenGridOrder(bool isBuy, int level, bool isPyramid = false)
+bool OpenGridOrder(int level, bool isPyramid = false)
 {
     double lot = isPyramid ? CalculatePyramidLotSize(level) : CalculateLotSize(level);
     string comment = StringFormat(isPyramid ? "Basket P%d" : "Basket L%d", level);
@@ -850,20 +751,20 @@ bool OpenGridOrder(bool isBuy, int level, bool isPyramid = false)
 }
 
 //+------------------------------------------------------------------+
-//| Close every position belonging to a basket, by the tickets       |
+//| Close every position of the basket, by the tickets               |
 //| CollectBasketData() already cached this tick - avoids a second   |
 //| full PositionsTotal() scan on top of the one CollectBasketData() |
 //| just did.                                                         |
 //+------------------------------------------------------------------+
-void CloseBasket(bool isBuy, double profit, double pipsProfit)
+void CloseBasket(double profit, double pipsProfit)
 {
     double totalLots = 0;
     int    closedCount = 0;
-    int    n = isBuy ? ArraySize(buyTickets) : ArraySize(sellTickets);
+    int    n = ArraySize(basketTickets);
 
     for(int i = 0; i < n; i++)
     {
-        ulong ticket = isBuy ? buyTickets[i] : sellTickets[i];
+        ulong ticket = basketTickets[i];
         if(!PositionSelectByTicket(ticket)) continue;
 
         totalLots += PositionGetDouble(POSITION_VOLUME);
