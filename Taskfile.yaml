@@ -3,7 +3,7 @@ version: '3'
 dotenv: ['.env']
 
 vars:
-  NAME: '{{.NAME | default "DailyFadeBasket"}}'
+  NAME: '{{.NAME | default "NanpinBasket"}}'
 
 tasks:
   build:
