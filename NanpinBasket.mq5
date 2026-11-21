@@ -39,6 +39,7 @@ input int      NanpinBlockDurationHours = 2; // Nanpin Block Duration (hours aft
 
 input group "=== 4. Basket Exit ==="
 input int      BasketTakeProfitPips = 100;   // Basket Take Profit (pips, volume-weighted avg, 0 = disabled)
+input double   BasketTakeProfitPrice = 0;   // Basket Take Profit Price (buy: close when Bid >= price; sell: close when Ask <= price; 0 = disabled)
 input int      BasketStopLossPips = 0;      // Basket Stop Loss (pips, volume-weighted avg, 0 = disabled)
 
 input group "=== 5. Time-Window Profit Close ==="
@@ -56,6 +57,7 @@ double cachedLotSize;
 int symbolDigits;
 int entryLimitInt;
 int nanpinLimitInt;
+int takeProfitPriceInt;
 int maxSpreadPrice;
 int pipFactor;
 bool entryHoursRestricted;
@@ -154,6 +156,7 @@ int OnInit()
     nanpinStepPrice = PipsToInt(NanpinStepPips);
     entryLimitInt   = PriceToInt(EntryLimitPrice);
     nanpinLimitInt  = NanpinLimitPrice > 0 ? PriceToInt(NanpinLimitPrice) : 0;
+    takeProfitPriceInt = BasketTakeProfitPrice > 0 ? PriceToInt(BasketTakeProfitPrice) : 0;
     maxSpreadPrice    = PipsToInt(MaxSpreadPips);
 
     entryStartMinutes  = EntryStartHour * 60;
@@ -188,6 +191,7 @@ int OnInit()
           profitCloseEndMinutes / 60, profitCloseEndMinutes % 60, ProfitCloseTargetPips) :
           "disabled"));
     Print("Basket TP: ", (BasketTakeProfitPips > 0 ? IntegerToString(BasketTakeProfitPips) + " pips" : "disabled"),
+          "  Basket TP Price: ", (takeProfitPriceInt > 0 ? DoubleToString(BasketTakeProfitPrice, symbolDigits) : "disabled"),
           "  Basket SL: ", (BasketStopLossPips > 0 ? IntegerToString(BasketStopLossPips) + " pips" : "disabled"));
     Print("Entry Limit: ", DoubleToString(EntryLimitPrice, symbolDigits),
           "  Nanpin Limit: ", (nanpinLimitInt > 0 ? DoubleToString(NanpinLimitPrice, symbolDigits) : "none"));
@@ -222,6 +226,12 @@ int OnInit()
     if(NanpinLimitPrice < 0)
     {
         Print("Error: Nanpin limit price must be non-negative");
+        return INIT_PARAMETERS_INCORRECT;
+    }
+
+    if(BasketTakeProfitPrice < 0)
+    {
+        Print("Error: Basket take profit price must be non-negative");
         return INIT_PARAMETERS_INCORRECT;
     }
 
@@ -379,7 +389,14 @@ void ManageBasket(int count, double profit, int extremePriceInt, double pipsProf
         return;
     }
 
-    if((BasketTakeProfitPips > 0 && pipsProfit >= BasketTakeProfitPips) ||
+    // Exit-side price: Bid closes a buy basket, Ask closes a sell basket
+    int exitPrice = isBuy ? PriceToInt(SymbolInfoDouble(_Symbol, SYMBOL_BID))
+                          : PriceToInt(SymbolInfoDouble(_Symbol, SYMBOL_ASK));
+    bool tpPriceHit = takeProfitPriceInt > 0 &&
+                      (isBuy ? (exitPrice >= takeProfitPriceInt) : (exitPrice <= takeProfitPriceInt));
+
+    if(tpPriceHit ||
+       (BasketTakeProfitPips > 0 && pipsProfit >= BasketTakeProfitPips) ||
        (BasketStopLossPips   > 0 && pipsProfit <= -BasketStopLossPips))
     {
         CloseBasket(profit, pipsProfit);
