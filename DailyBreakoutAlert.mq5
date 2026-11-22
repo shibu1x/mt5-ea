@@ -32,8 +32,8 @@ int sellEntryDistancePrice;
 int buyResetDistancePrice;
 int sellResetDistancePrice;
 
-// Reference price state - same running-extreme tracking as
-// DailyBreakoutBasket.mq5: buyReferencePriceInt is the lowest price seen
+// Reference price state - running-extreme tracking:
+// buyReferencePriceInt is the lowest price seen
 // since the ReferenceHour window started, sellReferencePriceInt the
 // highest. Runs on an H1 chart (enforced in OnInit), so one new
 // PERIOD_CURRENT bar equals one new hour.
@@ -87,7 +87,7 @@ int OnInit()
     sellResetDistancePrice = PipsToInt(SellResetDistancePips);
 
     Print("=== DailyBreakoutAlert EA Initialization ===");
-    Print("No trading - this EA only sends an email when DailyBreakoutBasket's level-0 entry condition would be met");
+    Print("No trading - this EA only sends an email when the breakout entry condition would be met");
     Print("Entry Trigger: from ", ReferenceHour, ":00 (server time) track the running lowest price for the buy reference ",
           "and the running highest price for the sell reference, ",
           "then alert once price has moved ", BuyEntryDistancePips,
@@ -247,7 +247,7 @@ int GetTriggerPriceInt(bool isBuy)
 }
 
 //+------------------------------------------------------------------+
-//| Trend entry-distance gate, identical to DailyBreakoutBasket.mq5's |
+//| Trend entry-distance gate                                         |
 //| HasReachedEntryDistance(): has price reached (buy: at/above,       |
 //| sell: at/below) the trigger price returned by GetTriggerPriceInt() |
 //+------------------------------------------------------------------+
@@ -261,7 +261,7 @@ bool HasReachedEntryDistance(bool isBuy, int currentPriceInt)
 
 //+------------------------------------------------------------------+
 //| Evaluate one side's full level-0 entry condition - the same gates |
-//| DailyBreakoutBasket.mq5's ManageBasket() checks before opening a   |
+//| breakout basket EA would check before opening a                    |
 //| basket (reference ready, entry distance) - and email-alert while   |
 //| that side is armed. Alerting immediately disarms the side;         |
 //| BuyResetDistancePips/SellResetDistancePips then requires price to  |
