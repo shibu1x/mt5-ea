@@ -45,6 +45,9 @@ input int      ProfitCloseStartHour = 19;    // Profit Close Window Start Hour (
 input int      ProfitCloseDurationHours = 0; // Profit Close Window Duration (hours after start; 0 = disabled)
 input int      ProfitCloseTargetPips = 10;   // Profit Close Target (pips, volume-weighted avg; negative = close even at a loss)
 
+input group "=== 6. Notification ==="
+input bool     EmailOnClose = false;         // Email when a basket is closed (requires Tools > Options > Email setup)
+
 // Global Variables
 CTrade trade;
 ulong  basketTickets[];
@@ -545,4 +548,16 @@ void CloseBasket(double profit, double pipsProfit)
     Print((isBuy ? "Buy" : "Sell"), " basket closed: ", closedCount, " position(s), ",
           DoubleToString(totalLots, 2), " lots, Profit ", DoubleToString(profit, 2),
           " (", DoubleToString(pipsProfit, 1), " pips)");
+
+    if(EmailOnClose && closedCount > 0)
+    {
+        string dir = isBuy ? "Buy" : "Sell";
+        string subject = StringFormat("%s: %s basket closed (%s pips)", _Symbol, dir, DoubleToString(pipsProfit, 1));
+        string body = StringFormat("%s %s basket closed.\nPositions: %d\nLots: %s\nProfit: %s\nPips: %s\nTime: %s",
+                                   _Symbol, dir, closedCount, DoubleToString(totalLots, 2),
+                                   DoubleToString(profit, 2), DoubleToString(pipsProfit, 1),
+                                   TimeToString(TimeCurrent(), TIME_DATE | TIME_MINUTES));
+        if(!SendMail(subject, body))
+            Print("SendMail failed: ", GetLastError(), " - check Tools > Options > Email settings");
+    }
 }
