@@ -19,7 +19,7 @@ input group "=== 1. General ==="
 input string   EAIdentifier = "NanpinBasket";  // EA identifier (do not edit); a mismatched value (e.g. from another EA's .set file) aborts init
 input ENUM_BASKET_DIRECTION Direction = BASKET_DIRECTION_BUY; // Basket Direction (attach one instance per side, each with its own Magic Number)
 input int      MagicNumber = 8100;          // Magic Number
-input bool     OpenNew = true;              // Open New Baskets (false = close-only: an open basket still averages down and exits)
+input bool     AllowNewBaskets = true;      // Allow New Baskets (false = close-only: an open basket still averages down and exits)
 
 input group "=== 2. Entry (level 0) ==="
 input double   LotSize = 0.01;              // Initial Lot Size
@@ -166,7 +166,7 @@ int OnInit()
     profitCloseWindowEnabled = (profitCloseStartMinutes != profitCloseEndMinutes);
 
     Print("=== NanpinBasket EA Initialization ===");
-    Print("Direction: ", (isBuy ? "buy" : "sell"), "  Magic: ", MagicNumber, "  ", (OpenNew ? "open new" : "close-only"));
+    Print("Direction: ", (isBuy ? "buy" : "sell"), "  Magic: ", MagicNumber, "  ", (AllowNewBaskets ? "open new" : "close-only"));
     Print("Entry Trigger: open a ", (isBuy ? "buy" : "sell"), " basket immediately at market (no reference price)");
     Print("Nanpin Step: ", NanpinStepPips, " pips (", DoubleToString(nanpinStepPrice * pointValue, symbolDigits),
           ")  Nanpin Step Multiplier: ", NanpinStepMultiplier);
@@ -187,7 +187,7 @@ int OnInit()
     Print("Entry Limit: ", DoubleToString(EntryLimitPrice, symbolDigits),
           "  Nanpin Limit: ", (nanpinLimitInt > 0 ? DoubleToString(NanpinLimitPrice, symbolDigits) : "none"));
 
-    // OpenNew = false is a pure wind-down of an open basket with no new
+    // AllowNewBaskets = false is a pure wind-down of an open basket with no new
     // entries; it is a valid configuration, so it is not rejected here.
 
     if(NanpinLotMultiplier <= 0)
@@ -361,7 +361,7 @@ void ManageBasket(int count, double profit, int extremePriceInt, double pipsProf
     // managed (nanpin adds + TP/SL) so it can wind down.
     if(count == 0)
     {
-        if(OpenNew && IsWithinTradingHours() && IsWithinLimit(currentPrice) && IsSpreadAllowed())
+        if(AllowNewBaskets && IsWithinTradingHours() && IsWithinLimit(currentPrice) && IsSpreadAllowed())
         {
             OpenBasketOrder(0);
         }
